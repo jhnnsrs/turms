@@ -199,6 +199,7 @@ Plugins generate the actual code. Enable them per project; order matters (enums 
 | `turms.plugins.funcs.FuncsPlugin` | Typed, documented call functions per operation (sync + async) that delegate to your client through configurable proxies |
 | `turms.plugins.client.ClientPlugin` | One class with a typed, documented method per operation (sync + async) that delegates to `execute`/`aexecute`/`subscribe`/`asubscribe` of `self`; mix it into your client |
 | `turms.plugins.strawberry.StrawberryPlugin` | A Strawberry server schema with typed resolver stubs |
+| `turms.plugins.gql.GqlPlugin` | A `gql("...")` function typed per string literal found in your Python sources (see below) |
 
 The funcs plugin turns operations into plain function calls. With an executor proxy configured (see [`examples/rath-usage`](examples/rath-usage)):
 
@@ -415,6 +416,31 @@ This gives you, everywhere that type appears:
 
 Traits are prepended to the base list, so their method resolution order beats the generated defaults.
 
+## Inline documents (`gql`)
+
+Write operations next to the code that runs them:
+
+```python
+from myapp.api.schema import gql  # out_dir/generated_name
+
+GetBeasts = gql("""
+query get_beasts { beasts { commonName } }
+""")
+beasts = client.execute(GetBeasts, {})  # typed as Get_beasts
+```
+
+```yaml
+turms:
+  gql_sources: "myapp/**/*.py"   # scanned for gql("...") literals
+  out_dir: myapp/api
+  plugins:
+    - type: turms.plugins.fragments.FragmentsPlugin
+    - type: turms.plugins.operations.OperationsPlugin
+    - type: turms.plugins.gql.GqlPlugin   # after operations and fragments
+```
+
+Each literal becomes a document and gets one `Literal[...]` overload returning its class. An ungenerated string is a type error (`fallback: true` makes it a deprecated overload returning `Any`), and a `LookupError` at runtime. `turms watch` regenerates when a gql string changes. A call counts only if its `gql` is imported from this project's generated module (`out_dir`, or `gql_module`), so with several projects each string goes to the schema it imports from (`turms watch` takes one project per process). Matching is on the exact string; one named operation, or one fragment, per literal. A gql call in a module the generated code itself imports (a trait, base or scalar) is refused: that would be a circular import.
+
 ## Server-side generation (Strawberry)
 
 Point turms at an SDL file and use the Strawberry plugin to scaffold a typed server:
@@ -481,6 +507,7 @@ The [`examples/`](examples) directory contains complete, runnable setups:
 | [`gql-usage`](examples/gql-usage) | Funcs plugin with the [gql](https://github.com/graphql-python/gql) client passed as argument |
 | [`beasts-strawberry`](examples/beasts-strawberry) | Server-side Strawberry schema generation with merge-on-regenerate |
 | [`countries-code`](examples/countries-code) | Minimal generated client for the countries API |
+| [`inline-gql`](examples/inline-gql) | Inline `gql("...")` documents typed per string by the gql plugin |
 
 ## Transport layer
 

@@ -32,6 +32,7 @@ from pydantic import BaseModel, Field
 from pydantic_settings import SettingsConfigDict
 
 from turms.config import GeneratorConfig, PythonType
+from turms.gql import gql_operation_names
 from turms.plugins.base import Plugin, PluginConfig
 from turms.registry import ClassRegistry
 from turms.schema_lookup import (
@@ -1444,11 +1445,12 @@ class FuncsPlugin(Plugin):
         documents = parse_documents(
             client_schema, plugin_config.funcs_glob or config.documents, config
         )
-
+        inline = gql_operation_names(config)
         operations = [
             node
             for node in documents.definitions
             if isinstance(node, OperationDefinitionNode)
+            and not (node.name and node.name.value in inline)
         ]
 
         for operation in operations:

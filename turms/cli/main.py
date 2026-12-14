@@ -14,6 +14,7 @@ from rich.panel import Panel
 from rich.tree import Tree
 
 from turms.config import GraphQLProject
+from turms.gql import extract_gql_literals
 from turms.run import (
     build_schema_from_schema_type,
     generate,
@@ -341,10 +342,25 @@ def watch_projects(
         tree.renderable = f"Watching {project.documents}..."
         live.update(panel)
 
-        for _event in stream_changes(project.documents):
+        gen_config = project.extensions.turms
+        generated = os.path.join(gen_config.out_dir, gen_config.generated_name)
+        literals = None
+
+        for event in stream_changes(
+            project.documents, python=bool(gen_config.gql_sources), ignore=(generated,)
+        ):
             live.update(panel)
 
             try:
+                current = None
+                if gen_config.gql_sources:
+                    current = frozenset(
+                        literal.source for literal in extract_gql_literals(gen_config)
+                    )
+                    only_python = all(path.endswith(".py") for _, path in event)
+                    if only_python and current == literals:
+                        continue  # a .py edit that changed no gql string
+
                 tree.renderable = "Generating..."
                 tree.border_style = "blue"
                 tree.style = "blue"
@@ -359,6 +375,7 @@ def watch_projects(
                     project.extensions.turms.out_dir,
                     project.extensions.turms.generated_name,
                 )
+                literals = current
 
                 tree.renderable = "Generation Successfull"
                 tree.border_style = "green"

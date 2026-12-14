@@ -608,6 +608,11 @@ def generate_ast(
                 f"{plugin.__class__.__name__} failed!\n {str(e)}"
             ) from e
 
+    for plugin in plugins:
+        finalize = getattr(plugin, "finalize", None)  # duck-typed plugins may lack it
+        if finalize:
+            finalize(config, registry)
+
     global_tree = modernize_annotations(global_tree, config, registry)
 
     global_tree = (

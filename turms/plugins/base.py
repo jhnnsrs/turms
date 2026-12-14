@@ -61,3 +61,6 @@ class Plugin(BaseModel):
         config: GeneratorConfig,
         registry: ClassRegistry,
     ) -> Sequence[ast.AST]: ...  # pragma: no cover
+
+    def finalize(self, config: GeneratorConfig, registry: ClassRegistry) -> None:
+        """Called once every plugin has generated: a last look at the registry."""

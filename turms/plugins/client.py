@@ -25,6 +25,7 @@ from pydantic_settings import SettingsConfigDict
 from turms.class_fields import ClassField, check_target
 from turms.config import GeneratorConfig
 from turms.errors import GenerationError
+from turms.gql import gql_operation_names
 from turms.plugins.base import Plugin
 from turms.plugins.funcs import (
     NO_EXTRAS,
@@ -392,10 +393,12 @@ class ClientPlugin(Plugin):
         documents = parse_documents(
             client_schema, plugin_config.documents or config.documents, config
         )
+        inline = gql_operation_names(config)
         operations = [
             node
             for node in documents.definitions
             if isinstance(node, OperationDefinitionNode)
+            and not (node.name and node.name.value in inline)
         ]
 
         methods = []

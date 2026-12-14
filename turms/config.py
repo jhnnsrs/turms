@@ -397,6 +397,12 @@ class GeneratorConfig(BaseSettings):
     """ The name of the generated file within the output directory"""
     documents: str | None = None
     """The documents to parse. Setting this will overwrite the documents in the graphql config"""
+    gql_sources: str | None = None
+    """Glob of Python files whose ``gql("...")`` literals are documents too (see the gql plugin)"""
+    gql_function: str = "gql"
+    """Name of the generated function the gql plugin writes and gql_sources are scanned for"""
+    gql_module: str | None = None
+    """Module the generated ``gql`` is imported from; defaults to out_dir and out_dir.<generated_name>"""
     verbose: bool = False
     """Enable verbose logging"""
 

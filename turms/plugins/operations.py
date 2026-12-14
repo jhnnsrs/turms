@@ -481,7 +481,7 @@ class OperationsPlugin(Plugin):
 
         glob = self.config.operations_glob or config.documents
 
-        if not glob:
+        if not glob and not config.gql_sources:
             raise ValueError(
                 "No documents found. Please provide a glob pattern for the documents."
             )

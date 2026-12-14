@@ -1,0 +1,17 @@
+projects:
+  default:
+    schema: https://countries.trevorblades.com/
+    extensions:
+      turms:
+        out_dir: your_app/api
+        gql_sources: your_app/**/*.py # scanned for gql("...") calls
+        stylers:
+          - type: turms.stylers.default.DefaultStyler
+        plugins:
+          - type: turms.plugins.enums.EnumsPlugin
+          - type: turms.plugins.inputs.InputsPlugin
+          - type: turms.plugins.fragments.FragmentsPlugin
+          - type: turms.plugins.operations.OperationsPlugin
+          - type: turms.plugins.gql.GqlPlugin # after operations and fragments
+        scalar_definitions:
+          ID: str

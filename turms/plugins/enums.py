@@ -44,7 +44,7 @@ def generate_enums(
         if isinstance(value, GraphQLEnumType)
     }
 
-    if plugin_config.skip_unreferenced and config.documents:
+    if plugin_config.skip_unreferenced and (config.documents or config.gql_sources):
         ref_registry = create_reference_registry_from_documents(
             client_schema, parse_documents(client_schema, config.documents, config)
         )

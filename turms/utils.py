@@ -57,6 +57,7 @@ from turms.errors import (  # noqa: F401  (re-exported: see note below)
     NoScalarEquivalentDefined,
     NoScalarFound,
 )
+from turms.gql import extract_gql_literals
 from turms.registry import ClassRegistry
 
 from .config import GraphQLTypes
@@ -482,13 +483,13 @@ def auto_add_typename_field_to_all_objects(document: DocumentNode) -> DocumentNo
 
 
 def parse_documents(
-    client_schema: GraphQLSchema, scan_glob: str, config: GeneratorConfig
+    client_schema: GraphQLSchema, scan_glob: str | None, config: GeneratorConfig
 ) -> DocumentNode:
     """ """
-    if not scan_glob:
+    if not scan_glob and not config.gql_sources:
         raise GenerationError("Couldnt find documents glob")
 
-    x = glob.glob(scan_glob, recursive=True)
+    x = glob.glob(scan_glob, recursive=True) if scan_glob else []
     x.sort()  # Ensure deterministic order
 
     errors: list[GraphQLError] = []
@@ -498,6 +499,13 @@ def parse_documents(
     for file in x:
         with open(file) as f:
             dsl += f.read()
+
+    if config.gql_sources:
+        literals = extract_gql_literals(config)
+        dsl += "".join("\n" + literal.source for literal in literals)
+        if not dsl.strip():
+            # no gql strings written yet: still generate an (empty) gql function
+            return DocumentNode(definitions=())
 
     if dsl == "":
         raise NoDocumentsFoundError(

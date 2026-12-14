@@ -722,7 +722,7 @@ class FragmentsPlugin(Plugin):
         plugin_tree: list[ast.ClassDef | ast.AnnAssign | ast.Assign | ast.Expr] = []
 
         glob = self.config.fragments_glob or config.documents
-        if not glob:
+        if not glob and not config.gql_sources:
             logger.warning(
                 "No documents provided for fragments plugin. Skipping fragment generation."
             )
