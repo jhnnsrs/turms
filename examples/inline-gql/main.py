@@ -1,6 +1,5 @@
 from rath import Rath
 from rath.links.aiohttp import AIOHttpLink
-
 from your_app.queries import GetCountry
 
 rath = Rath(link=AIOHttpLink(endpoint_url="https://countries.trevorblades.com/"))
