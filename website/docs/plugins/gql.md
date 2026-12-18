@@ -46,12 +46,13 @@ spread each other's fragments.
 ### What gets generated
 
 ```python
-_GQL_DOCUMENTS: dict[str, Any] = {'\nquery get_country(...)...': Get_country}
+_GQL_DOCUMENTS: dict[str, Any] = {"\nquery get_country(...)...": Get_country}
+
 
 @overload
-def gql(source: Literal['\nquery get_country(...)...']) -> type[Get_country]: ...
+def gql(source: Literal["\nquery get_country(...)..."]) -> type[Get_country]: ...
 @overload
-def gql(source: Literal['...']) -> type[...]: ...
+def gql(source: Literal["..."]) -> type[...]: ...
 def gql(source: str) -> Any:
     return _GQL_DOCUMENTS[source]  # LookupError for an ungenerated string
 ```

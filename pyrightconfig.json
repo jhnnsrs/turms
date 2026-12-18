@@ -15,5 +15,14 @@
     "examples/*/your_library/schema.py",
     "tests/merge_pairs",
     "tests/plugins/strawberry/snapshots"
+  ],
+  "executionEnvironments": [
+    {
+      "root": "examples",
+      "reportMissingImports": "none"
+    },
+    {
+      "root": "."
+    }
   ]
 }
