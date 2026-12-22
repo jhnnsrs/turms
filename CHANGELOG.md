@@ -1,6 +1,20 @@
 # CHANGELOG
 
 
+## v3.3.0 (2026-12-22)
+
+### Features
+
+- Input constructors a type checker accepts shorthands in
+  ([`9444277`](https://github.com/jhnnsrs/turms/commit/9444277a134fa25b8c34f5547f850f6c0605ece7))
+
+`typed_init` on the inputs plugin gives each input a constructor signature that only type checkers
+  see: lists take any iterable, and the coercible maps apply, with `coercible_fields` for a single
+  field. The fields keep their exact types.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+
 ## v3.2.1 (2026-12-22)
 
 ### Bug Fixes
