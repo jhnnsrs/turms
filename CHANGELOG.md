@@ -1,6 +1,40 @@
 # CHANGELOG
 
 
+## v3.2.1 (2026-12-22)
+
+### Bug Fixes
+
+- Generate the inputs only a union's member names
+  ([`9cf6ee6`](https://github.com/jhnnsrs/turms/commit/9cf6ee640b7385f41b31e71ec65ed76c8d725914))
+
+Pruning unreferenced inputs walked the flat input and not its `@unionElementOf` members, so a type a
+  member narrows a field to was left out and the module failed on import.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+### Code Style
+
+- Ruff format, and examples import what their own projects install
+  ([`80daee4`](https://github.com/jhnnsrs/turms/commit/80daee46ed7741b374d675526383979df19b8a91))
+
+The examples are projects of their own (rath, gql): their imports cannot resolve in turms'
+  environment, so missing imports are not reported under examples/, and the baseline drops the
+  entries that only held them.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+- Sort the inline-gql example's imports
+  ([`2cc3334`](https://github.com/jhnnsrs/turms/commit/2cc3334b2edaedc117fba40babda5e49553a3e42))
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+- The union's name is read as a string
+  ([`fa45d16`](https://github.com/jhnnsrs/turms/commit/fa45d16b01b1d402df7c20fe635da13e4b447ee6))
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+
 ## v3.2.0 (2026-12-15)
 
 ### Features
