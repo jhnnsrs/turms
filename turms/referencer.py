@@ -1,3 +1,5 @@
+from collections.abc import Iterator
+
 from graphql import (
     FragmentDefinitionNode,
     GraphQLEnumType,
@@ -156,6 +158,22 @@ def recurse_find_references(
         raise Exception("Unknown Type", type(graphql_type), graphql_type)
 
 
+def _union_members(
+    union: str, schema: GraphQLSchema
+) -> Iterator[GraphQLInputObjectType]:
+    """The inputs declared ``@unionElementOf(union: ...)`` this one."""
+    for candidate in schema.type_map.values():
+        if not isinstance(candidate, GraphQLInputObjectType) or not candidate.ast_node:
+            continue
+        for directive in candidate.ast_node.directives or ():
+            if directive.name.value == "unionElementOf" and any(
+                argument.name.value == "union" and argument.value.value == union
+                for argument in directive.arguments or ()
+            ):
+                yield candidate
+                break
+
+
 def recurse_type_annotation(
     field: GraphQLInputField,
     graphql_type: NamedTypeNode,
@@ -202,6 +220,10 @@ def recurse_type_annotation(
 
             for _key, node in graphql_type.fields.items():
                 recurse_type_annotation(node, node.type, schema, registry)
+
+            # A union's members may reach types the flat input never names.
+            for member in _union_members(graphql_type.name, schema):
+                recurse_type_annotation(field, member, schema, registry)
 
     else:
         raise Exception("Unknown Type", field, graphql_type)

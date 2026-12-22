@@ -228,3 +228,18 @@ def test_an_external_member_of_a_generated_union_is_refused(tmp_path: Path) -> N
 def test_a_generated_member_of_an_external_union_is_refused(tmp_path: Path) -> None:
     with pytest.raises(GenerationError, match="must come from the same place"):
         _generate_with_external(tmp_path, ["TransformInput", "RelationInput"])
+
+
+def test_types_only_a_member_names_are_generated(tmp_path: Path) -> None:
+    """A member can narrow a field of the flat input to a type of its own."""
+    sdl = schema_sdl.replace(
+        "  field: ID!\n}",
+        "  field: ID!\n  options: FieldOptionsInput\n}\n\ninput FieldOptionsInput {\n  inverse: Boolean\n}",
+        1,
+    )
+    unit_test_with(
+        _generate(tmp_path, sdl),
+        """
+        FieldTransformInput(field='1', options=FieldOptionsInput(inverse=True))
+        """,
+    )
