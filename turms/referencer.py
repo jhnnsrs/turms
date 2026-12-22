@@ -21,6 +21,7 @@ from graphql.language.ast import (
     FieldNode,
     FragmentSpreadNode,
     InlineFragmentNode,
+    StringValueNode,
 )
 from graphql.type.definition import (
     GraphQLType,
@@ -167,7 +168,9 @@ def _union_members(
             continue
         for directive in candidate.ast_node.directives or ():
             if directive.name.value == "unionElementOf" and any(
-                argument.name.value == "union" and argument.value.value == union
+                argument.name.value == "union"
+                and isinstance(argument.value, StringValueNode)
+                and argument.value.value == union
                 for argument in directive.arguments or ()
             ):
                 yield candidate
