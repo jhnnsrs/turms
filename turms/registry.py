@@ -97,6 +97,26 @@ class UnsetType:
 UNSET = UnsetType()
 """
 
+# The signature a type checker reads an input's constructor off (``typed_init``). A
+# decorator, not an ``if TYPE_CHECKING`` around each one: hundreds of branches in one
+# module and pyright stops analysing it, dropping types without a word.
+_SIGNATURE_ONLY_SRC = """
+if TYPE_CHECKING:
+    _Init = TypeVar('_Init')
+
+    def _signature_only(init: _Init) -> _Init: ...
+else:
+
+    class _signature_only:
+        'A constructor for type checkers to read: it takes itself out of its class, which keeps the constructor it inherits.'
+
+        def __init__(self, init: object) -> None:
+            pass
+
+        def __set_name__(self, owner: type, name: str) -> None:
+            delattr(owner, name)
+"""
+
 
 built_in_map = {
     "__TypeKind": ast.ClassDef(
@@ -146,6 +166,7 @@ built_in_map = {
     "UNSET": ast.parse(_UNSET_SRC).body,
     "GraphQLDefault": ast.parse(_GRAPHQL_DEFAULT_SRC).body[0],
     "Deprecated": ast.parse(_DEPRECATED_SRC).body[0],
+    "_signature_only": ast.parse(_SIGNATURE_ONLY_SRC).body,
 }  # builtin map provides the default types for any schema if they are referenced
 
 _DEPRECATED_PRE_PEP604 = ast.parse(_DEPRECATED_PRE_PEP604_SRC).body[0]

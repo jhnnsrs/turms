@@ -15,7 +15,7 @@ from graphql import (
 from pydantic import ValidationError
 from rich import get_console
 
-from turms.annotations import modernize_annotations
+from turms.annotations import modernize_annotations, quote_signatures
 from turms.config import (
     GeneratorConfig,
     GraphQLConfigMultiple,
@@ -614,6 +614,7 @@ def generate_ast(
             finalize(config, registry)
 
     global_tree = modernize_annotations(global_tree, config, registry)
+    global_tree = quote_signatures(global_tree)
 
     global_tree = (
         registry.generate_imports() + registry.generate_builtins() + global_tree

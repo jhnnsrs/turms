@@ -2,6 +2,7 @@ import ast
 import re
 import textwrap
 from dataclasses import dataclass
+from keyword import iskeyword
 
 from graphql import (
     GraphQLInputObjectType,
@@ -18,9 +19,10 @@ from graphql.type.definition import (
 from pydantic import Field, model_validator
 from pydantic_settings import SettingsConfigDict
 
-from turms.config import GeneratorConfig, GraphQLTypes
+from turms.config import GeneratorConfig, GraphQLTypes, PythonType
 from turms.errors import GenerationError
 from turms.plugins.base import Plugin, PluginConfig, rename_deprecated_keys
+from turms.plugins.funcs import generate_input_annotation as generate_param_annotation
 from turms.referencer import create_reference_registry_from_documents
 from turms.registry import ClassRegistry
 from turms.schema_lookup import get_default_value
@@ -43,6 +45,31 @@ class InputsPluginConfig(PluginConfig):
     input_bases: list[str] = ["pydantic.BaseModel"]
     skip_underscore: bool = True
     skip_unreferenced: bool = True
+    typed_init: bool = False
+    """Give each input a constructor signature of its own, seen by type checkers only.
+
+    Without it a checker reads the constructor off the fields, and refuses the string,
+    list or shorthand that the model would have validated. With it, lists take any
+    iterable and the coercible maps apply; the fields keep their exact types."""
+    coercible_scalars: dict[str, PythonType] = {}
+    """What a constructor takes for a scalar, on top of the global map (see ``typed_init``)."""
+    coercible_inputs: dict[str, PythonType] = {}
+    """What a constructor takes beside an input model, on top of the global map (see
+    ``typed_init``)."""
+    coercible_fields: dict[str, PythonType] = {}
+    """What a constructor takes for one field beside its type, by ``Input.field`` in
+    GraphQL names (see ``typed_init``). A validator of the model does the coercion."""
+
+    @model_validator(mode="after")
+    def _coercions_need_a_constructor(self) -> "InputsPluginConfig":
+        if self.typed_init:
+            return self
+        if self.coercible_scalars or self.coercible_inputs or self.coercible_fields:
+            raise ValueError(
+                "the inputs plugin's coercible_* maps widen the constructors that "
+                "typed_init generates: set typed_init to true"
+            )
+        return self
 
     @model_validator(mode="before")
     @classmethod
@@ -231,9 +258,117 @@ class Discriminator:
     value: str
 
 
+def generate_typed_init(
+    name: str,
+    type: GraphQLInputObjectType,
+    config: GeneratorConfig,
+    plugin_config: InputsPluginConfig,
+    registry: ClassRegistry,
+    discriminators: list[Discriminator] | None = None,
+) -> list[ast.stmt]:
+    """The constructor a type checker sees, or nothing where it would say what the
+    fields already say."""
+    if not plugin_config.typed_init:
+        return []
+
+    params: list[ast.arg] = []
+    defaults: list[ast.expr | None] = []
+    widened = False
+
+    for discriminator in discriminators or []:
+        value = ast.Constant(value=discriminator.value)
+        params.append(
+            ast.arg(
+                arg=discriminator.discriminator,
+                annotation=ast.Subscript(
+                    value=ast.Name("Literal", ctx=ast.Load()),
+                    slice=value,
+                    ctx=ast.Load(),
+                ),
+            )
+        )
+        defaults.append(value)
+
+    tags = {d.discriminator for d in discriminators or []}
+    for value_key, field in type.fields.items():
+        field_name = registry.generate_node_name(value_key)
+        if field_name in tags:
+            continue
+        omittable = get_default_value(field) is not Undefined or not isinstance(
+            field.type, GraphQLNonNull
+        )
+        annotation = generate_param_annotation(
+            field.type, registry, plugin_config, parent=name
+        )
+        coercible = plugin_config.coercible_fields.get(f"{type.name}.{value_key}")
+        if coercible:
+            registry.register_import(coercible)
+            registry.register_import("typing.Union")
+            annotation = ast.Subscript(
+                value=ast.Name("Union", ctx=ast.Load()),
+                slice=ast.Tuple(
+                    elts=[
+                        annotation,
+                        ast.Name(id=coercible.split(".")[-1], ctx=ast.Load()),
+                    ],
+                    ctx=ast.Load(),
+                ),
+                ctx=ast.Load(),
+            )
+        if omittable and isinstance(field.type, GraphQLNonNull):
+            registry.register_import("typing.Optional")
+            annotation = ast.Subscript(
+                value=ast.Name("Optional", ctx=ast.Load()),
+                slice=annotation,
+                ctx=ast.Load(),
+            )
+        exact = generate_input_field_annotation(
+            field.type, name, config, plugin_config, registry, omittable
+        )
+        widened = widened or ast.dump(annotation) != ast.dump(exact)
+        # A single alias is the only name the checker, and maybe the model, knows.
+        param = field_name if config.options.alias_mode == "split" else value_key
+        if iskeyword(param) or any(param == taken.arg for taken in params):
+            return []  # names no signature can spell: leave it to the fields
+        params.append(ast.arg(arg=param, annotation=annotation))
+        defaults.append(ast.Constant(value=None) if omittable else None)
+
+    if not widened:
+        return []
+
+    registry.register_import("typing.TYPE_CHECKING")
+    registry.register_import("typing.TypeVar")
+    registry.register_builtin("_signature_only")
+    receiver = "self"
+    while any(param.arg == receiver for param in params):
+        receiver += "_"
+    init = ast.parse(f"@_signature_only\ndef __init__({receiver}) -> None: ...").body
+    for node in init:
+        if isinstance(node, ast.FunctionDef):
+            node.args.kwonlyargs = params
+            node.args.kw_defaults = defaults
+    return init
+
+
+def check_coercible_fields(
+    schema: GraphQLSchema, coercible_fields: dict[str, PythonType]
+) -> None:
+    """Refuse a ``coercible_fields`` entry that names no field of the schema."""
+    for path in coercible_fields:
+        type_name, _, field_name = path.partition(".")
+        type = schema.type_map.get(type_name)
+        if (
+            not isinstance(type, GraphQLInputObjectType)
+            or field_name not in type.fields
+        ):
+            raise GenerationError(
+                f"coercible_fields names '{path}', which is no field of an input type"
+            )
+
+
 def generate_input_type(
     name: str,
-    type: GraphQLInputType,
+    type: GraphQLInputObjectType,
     config: GeneratorConfig,
     plugin_config: InputsPluginConfig,
     registry: ClassRegistry,
@@ -371,16 +506,22 @@ def generate_input_type(
 
     return ast.ClassDef(
         name,
-        bases=additional_bases
-        + [
-            ast.Name(id=base.split(".")[-1], ctx=ast.Load())
-            for base in plugin_config.input_bases
+        bases=[
+            *additional_bases,
+            *(
+                ast.Name(id=base.split(".")[-1], ctx=ast.Load())
+                for base in plugin_config.input_bases
+            ),
         ],
         decorator_list=[],
         keywords=[],
+        type_params=[],
         body=registry.class_fields_for(
             key,
             fields
+            + generate_typed_init(
+                name, type, config, plugin_config, registry, discriminators
+            )
             + generate_pydantic_config(
                 GraphQLTypes.INPUT, config, registry, typename=key
             ),
@@ -889,16 +1030,20 @@ def generate_inputs(
         tree.append(
             ast.ClassDef(
                 name,
-                bases=additional_bases
-                + [
-                    ast.Name(id=base.split(".")[-1], ctx=ast.Load())
-                    for base in plugin_config.input_bases
+                bases=[
+                    *additional_bases,
+                    *(
+                        ast.Name(id=base.split(".")[-1], ctx=ast.Load())
+                        for base in plugin_config.input_bases
+                    ),
                 ],
                 decorator_list=[],
                 keywords=[],
+                type_params=[],
                 body=registry.class_fields_for(
                     key,
                     fields
+                    + generate_typed_init(name, type, config, plugin_config, registry)
                     + generate_pydantic_config(
                         GraphQLTypes.INPUT, config, registry, typename=key
                     ),
@@ -931,4 +1076,18 @@ class InputsPlugin(Plugin):
         for base in self.config.input_bases:
             registry.register_import(base)
 
-        return generate_inputs(client_schema, config, self.config, registry)
+        check_coercible_fields(client_schema, self.config.coercible_fields)
+        # The global coercible maps are the defaults; this plugin's entries win.
+        plugin_config = self.config.model_copy(
+            update={
+                "coercible_scalars": {
+                    **config.coercible_scalars,
+                    **self.config.coercible_scalars,
+                },
+                "coercible_inputs": {
+                    **config.coercible_inputs,
+                    **self.config.coercible_inputs,
+                },
+            }
+        )
+        return generate_inputs(client_schema, config, plugin_config, registry)

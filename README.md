@@ -192,7 +192,7 @@ Plugins generate the actual code. Enable them per project; order matters (enums 
 | Plugin | Generates |
 | --- | --- |
 | `turms.plugins.enums.EnumsPlugin` | `Enum` classes from GraphQL enums |
-| `turms.plugins.inputs.InputsPlugin` | Pydantic models for input types |
+| `turms.plugins.inputs.InputsPlugin` | Pydantic models for input types; with `typed_init: true` a type checker accepts what their validators coerce (`coercible_scalars`, `coercible_inputs`, `coercible_fields`) |
 | `turms.plugins.objects.ObjectsPlugin` | Pydantic models for schema object types |
 | `turms.plugins.fragments.FragmentsPlugin` | Pydantic models for GraphQL fragments |
 | `turms.plugins.operations.OperationsPlugin` | One Pydantic model per query/mutation/subscription, with nested `Arguments` and `Meta` (the exact document) |

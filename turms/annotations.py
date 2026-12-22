@@ -199,6 +199,39 @@ def modernize_annotations(
     return tree
 
 
+class _Unquoter(ast.NodeTransformer):
+    """Turns the forward references inside an annotation back into plain names."""
+
+    def visit_Subscript(self, node: ast.Subscript) -> ast.AST:
+        if isinstance(node.value, ast.Name) and node.value.id == "Literal":
+            return node  # its strings are values
+        return self.generic_visit(node)
+
+    def visit_Constant(self, node: ast.Constant) -> ast.AST:
+        if isinstance(node.value, str):
+            return ast.parse(node.value, mode="eval").body
+        return node
+
+
+def quote_signatures(tree: list[ast.AST]) -> list[ast.AST]:
+    """Quote every annotation of a ``_signature_only`` constructor.
+
+    Nothing reads them at runtime, where evaluating them costs time and may fail: a
+    coercible type can itself be a string, which ``|`` does not take.
+    """
+    for node in _walk(tree):
+        if not isinstance(node, ast.FunctionDef) or not any(
+            isinstance(d, ast.Name) and d.id == "_signature_only"
+            for d in node.decorator_list
+        ):
+            continue
+        for arg in node.args.kwonlyargs:
+            if arg.annotation is not None:
+                plain = _Unquoter().visit(arg.annotation)
+                arg.annotation = ast.Constant(value=ast.unparse(plain))
+    return tree
+
+
 def optional_label(label: str, config: GeneratorConfig) -> str:
     """Spells an optional type for the human readable docstrings."""
     if config.use_union_operator:

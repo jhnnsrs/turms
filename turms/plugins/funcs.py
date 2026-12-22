@@ -3,7 +3,7 @@ from __future__ import annotations
 import ast
 import logging
 import re
-from typing import Any
+from typing import Any, Protocol
 
 from graphql import (
     FragmentSpreadNode,
@@ -200,12 +200,24 @@ def get_definitions_for_onode(
     return definitions
 
 
+class Coercions(Protocol):
+    """What a parameter accepts beside its exact type, by scalar and by input type."""
+
+    coercible_scalars: dict[str, PythonType]
+    coercible_inputs: dict[str, PythonType]
+
+
 def generate_input_annotation(
     type: GraphQLInputType,
     registry: ClassRegistry,
-    plugin_config: OperationFuncsConfig,
+    plugin_config: Coercions,
     is_optional: bool = True,
+    parent: str | None = None,
 ) -> ast.expr:
+    """The annotation of a parameter taking ``type``.
+
+    ``parent`` is the class the parameter belongs to, when that class is still being
+    generated: types that follow it are then referenced as strings."""
     if isinstance(type, GraphQLScalarType):
         if type.name in plugin_config.coercible_scalars:
             registry.register_import(plugin_config.coercible_scalars[type.name])
@@ -226,7 +238,7 @@ def generate_input_annotation(
         return slice
 
     if isinstance(type, GraphQLInputObjectType):
-        slice = registry.reference_inputtype(type.name, "SHOULD_NOT_BE_USED")
+        slice = registry.reference_inputtype(type.name, parent or "SHOULD_NOT_BE_USED")
         if type.name in plugin_config.coercible_inputs:
             slice = coercible_input_union(
                 slice, plugin_config.coercible_inputs[type.name], registry
@@ -247,17 +259,21 @@ def generate_input_annotation(
             return ast.Subscript(
                 value=ast.Name("Optional", ctx=ast.Load()),
                 slice=registry.reference_enum(
-                    type.name, "SHOULD_NOT_BE_USED", allow_forward=False
+                    type.name,
+                    parent or "SHOULD_NOT_BE_USED",
+                    allow_forward=parent is not None,
                 ),
                 ctx=ast.Load(),
             )
         return registry.reference_enum(
-            type.name, "SHOULD_NOT_BE_USED", allow_forward=False
+            type.name,
+            parent or "SHOULD_NOT_BE_USED",
+            allow_forward=parent is not None,
         )
 
     if isinstance(type, GraphQLNonNull):
         return generate_input_annotation(
-            type.of_type, registry, plugin_config, is_optional=False
+            type.of_type, registry, plugin_config, is_optional=False, parent=parent
         )
 
     if isinstance(type, GraphQLList):
@@ -278,6 +294,7 @@ def generate_input_annotation(
                         registry,
                         plugin_config,
                         is_optional=True,
+                        parent=parent,
                     )
                 ),
                 ctx=ast.Load(),
@@ -285,7 +302,11 @@ def generate_input_annotation(
 
         return list_builder(
             generate_input_annotation(
-                type.of_type, registry, plugin_config, is_optional=True
+                type.of_type,
+                registry,
+                plugin_config,
+                is_optional=True,
+                parent=parent,
             )
         )
 
