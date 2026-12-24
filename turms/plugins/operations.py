@@ -17,6 +17,7 @@ from turms.plugins.base import Plugin, PluginConfig
 from turms.recurse import type_field_node
 from turms.registry import ClassRegistry
 from turms.schema_lookup import get_field_def, get_operation_root_type
+from turms.split import BY_USE
 from turms.utils import (
     annotate_field_metadata,
     generate_alias_keywords,
@@ -455,7 +456,7 @@ class OperationsPlugin(Plugin):
 
     """
 
-    module: ClassVar[str | None] = "operations"
+    module: ClassVar[str | None] = BY_USE
     config: OperationsPluginConfig = Field(default_factory=OperationsPluginConfig)
 
     def generate_ast(

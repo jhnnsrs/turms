@@ -26,6 +26,7 @@ from turms.plugins.base import Plugin, PluginConfig, rename_deprecated_keys
 from turms.recurse import catch_bases_of_spreads, type_field_node
 from turms.registry import ClassRegistry
 from turms.schema_lookup import get_field_def
+from turms.split import BY_USE
 from turms.utils import (
     field_is_conditional,
     generate_generic_typename_field,
@@ -705,7 +706,7 @@ class FragmentsPlugin(Plugin):
 
     """
 
-    module: ClassVar[str | None] = "fragments"
+    module: ClassVar[str | None] = BY_USE
     config: FragmentsPluginConfig = Field(default_factory=FragmentsPluginConfig)
 
     def generate_ast(

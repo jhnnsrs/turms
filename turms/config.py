@@ -396,9 +396,13 @@ class GeneratorConfig(BaseSettings):
     generated_name: str = "schema.py"
     """ The name of the generated file within the output directory"""
     split: bool = False
-    """Write enums, inputs, fragments, documents and operations each to a module of
-    their own (`schema_enums.py`, ...), which the generated file imports and exports. For large
-    schemas: a type checker stops following a module past a size"""
+    """Write the classes to many small modules, in a package beside the generated file
+    (`_schema/`), which imports and exports them all. An operation or fragment has one,
+    with what it alone uses. For large schemas: a type checker stops following a module
+    past a size"""
+    lazy: bool = False
+    """With `split`: load each of those modules when something of it is first used. A
+    large API imports much faster; type checkers see no difference"""
     documents: str | None = None
     """The documents to parse. Setting this will overwrite the documents in the graphql config"""
     gql_sources: str | None = None
@@ -602,6 +606,13 @@ class GeneratorConfig(BaseSettings):
             raise ValueError(
                 "unset_type_class and unset_instance must be set together (or neither)."
             )
+        return self
+
+    @model_validator(mode="after")
+    def validate_lazy(self) -> "GeneratorConfig":
+        """There is nothing to load on demand in one module."""
+        if self.lazy and not self.split:
+            raise ValueError("lazy loads the modules `split` writes: set `split: true`")
         return self
 
     @field_validator("parsers", "plugins", "processors", "stylers", mode="after")

@@ -23,6 +23,7 @@ from turms.config import GeneratorConfig, GraphQLTypes
 from turms.errors import GenerationError
 from turms.plugins.base import Plugin, PluginConfig, rename_deprecated_keys
 from turms.registry import ClassRegistry
+from turms.split import BY_USE
 from turms.utils import (
     annotate_field_metadata,
     compose_field_documentation,
@@ -436,7 +437,7 @@ class ObjectsPlugin(Plugin):
 
     """
 
-    module: ClassVar[str | None] = "objects"
+    module: ClassVar[str | None] = BY_USE
     config: ObjectsPluginConfig = Field(default_factory=ObjectsPluginConfig)
 
     def generate_ast(

@@ -28,6 +28,7 @@ from turms.plugins.funcs import generate_input_annotation as generate_param_anno
 from turms.referencer import create_reference_registry_from_documents
 from turms.registry import ClassRegistry
 from turms.schema_lookup import get_default_value
+from turms.split import BY_USE
 from turms.utils import (
     annotate_field_metadata,
     compose_field_documentation,
@@ -1098,7 +1099,7 @@ class InputsPlugin(Plugin):
 
     """
 
-    module: ClassVar[str | None] = "inputs"
+    module: ClassVar[str | None] = BY_USE
     config: InputsPluginConfig = Field(default_factory=InputsPluginConfig)
 
     def generate_ast(

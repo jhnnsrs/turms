@@ -56,8 +56,9 @@ class Plugin(BaseModel):
     log: LogFunction = Field(default=print_logger)
 
     module: ClassVar[str | None] = None
-    """The module this plugin's code is written to with ``split`` (``enums`` for
-    ``schema_enums.py``). None is the module everything is imported from."""
+    """Where this plugin's code is written with ``split``: a module of its own (``enums``),
+    ``BY_USE`` for each class with what uses it, None for the module everything is
+    imported from."""
 
     @abstractmethod
     def generate_ast(

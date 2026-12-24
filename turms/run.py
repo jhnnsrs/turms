@@ -1,4 +1,5 @@
 import ast
+import glob
 import json
 import os
 from collections.abc import Callable, Sequence
@@ -40,6 +41,7 @@ from turms.split import (
     BASE_MODULE,
     DOCUMENTS_MODULE,
     FLOW_LIMIT,
+    GENERATED_PACKAGE,
     assign_module,
     flow_steps,
     split_tree,
@@ -235,8 +237,38 @@ def write_code_to_file(code: str, outdir: str, filepath: str) -> str:
 
 
 def write_modules(modules: dict[str, str], outdir: str) -> list[str]:
-    """Writes the generated modules, by file name, and returns their paths."""
-    return [write_code_to_file(code, outdir, name) for name, code in modules.items()]
+    """Writes the generated modules, by file path, and returns their paths.
+
+    What an earlier run left in the package of a ``split`` is removed.
+    """
+    packages = {os.path.dirname(name) for name in modules} - {""}
+    for package in packages:
+        _clear_package(os.path.join(outdir, package))
+    return [
+        write_code_to_file(
+            code, os.path.join(outdir, os.path.dirname(name)), os.path.basename(name)
+        )
+        for name, code in modules.items()
+    ]
+
+
+def _clear_package(folder: str) -> None:
+    """Remove the modules of a package turms wrote, and refuse one it did not."""
+    left = glob.glob(os.path.join(glob.escape(folder), "*.py"))
+    if not left:
+        return
+    try:
+        with open(os.path.join(folder, "__init__.py"), encoding="utf-8") as file:
+            ours = GENERATED_PACKAGE in file.read()
+    except FileNotFoundError:
+        ours = False
+    if not ours:
+        raise GenerationError(
+            f"`split` writes its modules to {folder}, which holds modules turms did not "
+            "write. Move them."
+        )
+    for path in left:
+        os.remove(path)
 
 
 def write_schema_to_file(
@@ -762,7 +794,7 @@ def generate_module_code(
     processors: list[Processor] | None = None,
     log: LogFunction = print_logger,
 ) -> dict[str, str]:
-    """The code by file name: ``generated_name`` alone, or what ``split`` adds to it."""
+    """The code by file path: ``generated_name`` alone, or what ``split`` adds to it."""
     if config.split and any(
         p.type == "turms.processors.merge.MergeProcessor" for p in config.processors
     ):
@@ -783,7 +815,11 @@ def generate_module_code(
     parsed_ast = parse_ast(config, generated_ast, parsers=parsers, log=log)
 
     stem, extension = os.path.splitext(config.generated_name)
-    trees = split_tree(parsed_ast, stem) if config.split else {stem: parsed_ast}
+    trees = (
+        split_tree(parsed_ast, stem, lazy=config.lazy)
+        if config.split
+        else {stem: parsed_ast}
+    )
 
     modules = {}
     for name, tree in trees.items():
