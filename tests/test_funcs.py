@@ -1,6 +1,8 @@
-from graphql import GraphQLSchema
+import ast
 
-from turms.config import GeneratorConfig
+from graphql import GraphQLList, GraphQLNonNull, GraphQLSchema, GraphQLString
+
+from turms.config import GeneratorConfig, print_logger
 from turms.plugins.enums import EnumsPlugin
 from turms.plugins.fragments import FragmentsPlugin
 from turms.plugins.funcs import (
@@ -12,8 +14,10 @@ from turms.plugins.funcs import (
 )
 from turms.plugins.inputs import InputsPlugin
 from turms.plugins.operations import OperationsPlugin
+from turms.registry import ClassRegistry
 from turms.run import generate_ast
 from turms.stylers.default import DefaultStyler
+from turms.utils import recurse_outputtype_annotation
 
 from .utils import build_relative_glob, unit_test_with
 
@@ -236,3 +240,11 @@ def test_extra_args(beast_schema: GraphQLSchema) -> None:
         generated_ast,
         "",
     )
+
+
+def test_a_required_list_is_returned_as_a_list() -> None:
+    returned = recurse_outputtype_annotation(
+        GraphQLNonNull(GraphQLList(GraphQLNonNull(GraphQLString))),
+        ClassRegistry(GeneratorConfig(), [], print_logger),
+    )
+    assert ast.unparse(returned) == "List[str]"

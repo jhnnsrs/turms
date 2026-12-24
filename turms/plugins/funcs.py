@@ -221,99 +221,44 @@ def generate_input_annotation(
 
     ``parent`` is the class the parameter belongs to, when that class is still being
     generated: types that follow it are then referenced as strings."""
-    if isinstance(type, GraphQLScalarType):
-        if type.name in plugin_config.coercible_scalars:
-            registry.register_import(plugin_config.coercible_scalars[type.name])
-            slice = ast.Name(
-                id=plugin_config.coercible_scalars[type.name].split(".")[-1],
-                ctx=ast.Load(),
-            )
-        else:
-            slice = registry.reference_scalar(type.name)
-
-        if is_optional:
-            registry.register_import("typing.Optional")
-            return ast.Subscript(
-                value=ast.Name("Optional", ctx=ast.Load()),
-                slice=slice,
-            )
-
-        return slice
-
-    if isinstance(type, GraphQLInputObjectType):
-        slice = registry.reference_inputtype(type.name, parent or "SHOULD_NOT_BE_USED")
-        if type.name in plugin_config.coercible_inputs:
-            slice = coercible_input_union(
-                slice, plugin_config.coercible_inputs[type.name], registry
-            )
-
-        if is_optional:
-            registry.register_import("typing.Optional")
-            return ast.Subscript(
-                value=ast.Name("Optional", ctx=ast.Load()),
-                slice=slice,
-                ctx=ast.Load(),
-            )
-        return slice
-
-    if isinstance(type, GraphQLEnumType):
-        if is_optional:
-            registry.register_import("typing.Optional")
-            return ast.Subscript(
-                value=ast.Name("Optional", ctx=ast.Load()),
-                slice=registry.reference_enum(
-                    type.name,
-                    parent or "SHOULD_NOT_BE_USED",
-                    allow_forward=parent is not None,
-                ),
-                ctx=ast.Load(),
-            )
-        return registry.reference_enum(
-            type.name,
-            parent or "SHOULD_NOT_BE_USED",
-            allow_forward=parent is not None,
-        )
-
     if isinstance(type, GraphQLNonNull):
         return generate_input_annotation(
             type.of_type, registry, plugin_config, is_optional=False, parent=parent
         )
 
-    if isinstance(type, GraphQLList):
-        registry.register_import("collections.abc.Iterable")
-
-        def list_builder(x: ast.expr) -> ast.Subscript:
-            return ast.Subscript(
-                value=ast.Name("Iterable", ctx=ast.Load()), slice=x, ctx=ast.Load()
-            )
-
-        if is_optional:
-            registry.register_import("typing.Optional")
-            return ast.Subscript(
-                value=ast.Name("Optional", ctx=ast.Load()),
-                slice=list_builder(
-                    generate_input_annotation(
-                        type.of_type,
-                        registry,
-                        plugin_config,
-                        is_optional=True,
-                        parent=parent,
-                    )
-                ),
-                ctx=ast.Load(),
-            )
-
-        return list_builder(
-            generate_input_annotation(
-                type.of_type,
-                registry,
-                plugin_config,
-                is_optional=True,
-                parent=parent,
-            )
+    annotation: ast.expr
+    if isinstance(type, GraphQLScalarType):
+        coercible = plugin_config.coercible_scalars.get(type.name)
+        if coercible:
+            registry.register_import(coercible)
+        annotation = (
+            nodes.ref(coercible) if coercible else registry.reference_scalar(type.name)
         )
+    elif isinstance(type, GraphQLInputObjectType):
+        annotation = registry.reference_inputtype(
+            type.name, parent or "SHOULD_NOT_BE_USED"
+        )
+        coercible = plugin_config.coercible_inputs.get(type.name)
+        if coercible:
+            annotation = coercible_input_union(annotation, coercible, registry)
+    elif isinstance(type, GraphQLEnumType):
+        annotation = registry.reference_enum(
+            type.name,
+            parent or "SHOULD_NOT_BE_USED",
+            allow_forward=parent is not None,
+        )
+    elif isinstance(type, GraphQLList):
+        registry.register_import("collections.abc.Iterable")
+        annotation = nodes.subscript(
+            "Iterable",
+            generate_input_annotation(
+                type.of_type, registry, plugin_config, parent=parent
+            ),
+        )
+    else:
+        raise NotImplementedError(f"Unknown input type {type}")
 
-    raise NotImplementedError(f"Unknown input type {type}")
+    return nodes.optional(annotation, registry) if is_optional else annotation
 
 
 def generate_input_description(type: GraphQLInputType) -> str:
@@ -352,17 +297,7 @@ def coercible_input_union(
     the additionally accepted (coercible) python type unioned onto it."""
     registry.register_import(coercible)
     registry.register_import("typing.Union")
-    return ast.Subscript(
-        value=ast.Name(id="Union", ctx=ast.Load()),
-        slice=ast.Tuple(
-            elts=[
-                inputtype_reference,
-                ast.Name(id=coercible.split(".")[-1], ctx=ast.Load()),
-            ],
-            ctx=ast.Load(),
-        ),
-        ctx=ast.Load(),
-    )
+    return nodes.subscript("Union", inputtype_reference, nodes.ref(coercible))
 
 
 def generate_variable_annotation(
@@ -401,14 +336,7 @@ def unset_union_annotation(annotation: ast.expr, registry: ClassRegistry) -> ast
     """Wraps a parameter annotation in ``Union[<annotation>, UnsetType]`` so the
     UNSET default is part of the parameter's type."""
     registry.register_import("typing.Union")
-    return ast.Subscript(
-        value=ast.Name(id="Union", ctx=ast.Load()),
-        slice=ast.Tuple(
-            elts=[annotation, registry.reference_unset_type()],
-            ctx=ast.Load(),
-        ),
-        ctx=ast.Load(),
-    )
+    return nodes.subscript("Union", annotation, registry.reference_unset_type())
 
 
 def dict_str_object_annotation(registry: ClassRegistry) -> ast.expr:

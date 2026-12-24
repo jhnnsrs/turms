@@ -14,14 +14,11 @@ from graphql import (
     GraphQLEnumType,
     GraphQLInterfaceType,
     GraphQLList,
-    GraphQLNamedOutputType,
     GraphQLNamedType,
     GraphQLNonNull,
-    GraphQLObjectType,
     GraphQLOutputType,
     GraphQLScalarType,
     GraphQLSchema,
-    GraphQLUnionType,
     InlineFragmentNode,
     IntValueNode,
     ListTypeNode,
@@ -43,6 +40,7 @@ from graphql import (
 )
 from graphql.language.ast import DocumentNode, FieldNode, NameNode, Node
 
+from turms import nodes
 from turms.annotations import list_label, optional_label
 from turms.config import GeneratorConfig
 from turms.errors import (  # noqa: F401  (re-exported: see note below)
@@ -594,152 +592,88 @@ def interface_is_extended_by_other_interfaces(
     return interface in interfaces_implemented_by_other_interfaces
 
 
+def _reference_input(name: str, registry: ClassRegistry) -> ast.Name | ast.Constant:
+    """What a variable's type is called: a scalar, an input or an enum."""
+    try:
+        return registry.reference_scalar(name)
+    except NoScalarFound:
+        pass
+    try:
+        return registry.reference_inputtype(name, "", allow_forward=False)
+    except NoInputTypeFound:
+        pass
+    try:
+        return registry.reference_enum(name, "", allow_forward=False)
+    except NoEnumFound as e:
+        raise NotImplementedError(
+            f"Could not find corresponding type for type '{name}'. Did you register this scalar?"
+        ) from e
+
+
 def recurse_type_annotation(
     type: TypeNode,
     registry: ClassRegistry,
     optional: bool = True,
     overwrite_final: str | ast.expr | None = None,
 ) -> ast.expr:
+    """The annotation of a variable; ``overwrite_final`` stands for its named type."""
     if isinstance(type, NonNullTypeNode):
         return recurse_type_annotation(
             type.type, registry, optional=False, overwrite_final=overwrite_final
         )
 
+    annotation: ast.expr
     if isinstance(type, ListTypeNode):
-        if optional:
-            registry.register_import("typing.List")
-            registry.register_import("typing.Optional")
-            return ast.Subscript(
-                value=ast.Name(id="Optional", ctx=ast.Load()),
-                slice=ast.Subscript(
-                    value=ast.Name(id="List", ctx=ast.Load()),
-                    slice=recurse_type_annotation(
-                        type.type, registry, overwrite_final=overwrite_final
-                    ),
-                ),
-            )
-
         registry.register_import("typing.List")
-        return ast.Subscript(
-            value=ast.Name(id="List", ctx=ast.Load()),
-            slice=recurse_type_annotation(
+        annotation = nodes.subscript(
+            "List",
+            recurse_type_annotation(
                 type.type, registry, overwrite_final=overwrite_final
             ),
         )
+    elif isinstance(overwrite_final, str):
+        annotation = nodes.ref(overwrite_final)
+    elif overwrite_final is not None:
+        annotation = overwrite_final
+    elif isinstance(type, NamedTypeNode):
+        annotation = _reference_input(type.name.value, registry)
+    else:
+        raise NotImplementedError(f"No annotation for {print_ast(type)}")
 
-    if isinstance(type, NamedTypeNode):
-        x = None
-        if overwrite_final is not None:
-            x = (
-                overwrite_final
-                if isinstance(overwrite_final, ast.expr)
-                else ast.Name(id=overwrite_final, ctx=ast.Load())
-            )
-        else:
-            try:
-                x = registry.reference_scalar(type.name.value)
-            except NoScalarFound:
-                try:
-                    x = registry.reference_inputtype(
-                        type.name.value, "", allow_forward=False
-                    )
-                except NoInputTypeFound:
-                    try:
-                        x = registry.reference_enum(
-                            type.name.value, "", allow_forward=False
-                        )
-                    except NoEnumFound as e:
-                        raise NotImplementedError(
-                            f"Could not find corresponding type for type '{type.name.value}'. Did you register this scalar?"
-                        ) from e
-
-        if not x:
-            raise Exception(f"Could not set value for {type}")
-
-        if optional:
-            registry.register_import("typing.Optional")
-            return ast.Subscript(
-                value=ast.Name(id="Optional", ctx=ast.Load()),
-                slice=x,
-            )
-
-        return x
-
-    raise NotImplementedError("oisnosin")
+    return nodes.optional(annotation, registry) if optional else annotation
 
 
 def recurse_outputtype_annotation(
-    type: GraphQLNamedOutputType,
+    type: GraphQLOutputType,
     registry: ClassRegistry,
     optional: bool = True,
     overwrite_final: str | None = None,
 ) -> ast.expr:
+    """The annotation of what a function returns; ``overwrite_final`` is the class of
+    what it selects."""
     if isinstance(type, GraphQLNonNull):
-        # If the type is non-null, we need to recurse into the inner type
-        type = type.of_type
-
         return recurse_outputtype_annotation(
             type.of_type, registry, optional=False, overwrite_final=overwrite_final
         )
 
+    annotation: ast.expr
     if isinstance(type, GraphQLList):
-        if optional:
-            registry.register_import("typing.List")
-            registry.register_import("typing.Optional")
-            return ast.Subscript(
-                value=ast.Name(id="Optional", ctx=ast.Load()),
-                slice=ast.Subscript(
-                    value=ast.Name(id="List", ctx=ast.Load()),
-                    slice=recurse_outputtype_annotation(
-                        type.of_type, registry, overwrite_final=overwrite_final
-                    ),
-                ),
-            )
-
         registry.register_import("typing.List")
-        return ast.Subscript(
-            value=ast.Name(id="List", ctx=ast.Load()),
-            slice=recurse_outputtype_annotation(
+        annotation = nodes.subscript(
+            "List",
+            recurse_outputtype_annotation(
                 type.of_type, registry, overwrite_final=overwrite_final
             ),
         )
-
-    if isinstance(type, GraphQLEnumType):
-        if optional:
-            registry.register_import("typing.Optional")
-            return ast.Subscript(
-                value=ast.Name(id="Optional", ctx=ast.Load()),
-                slice=registry.reference_enum(type.name, "", allow_forward=False),
-            )
-
-        return registry.reference_enum(type.name, "", allow_forward=False)
-
-    if isinstance(type, GraphQLScalarType):
-        if optional:
-            registry.register_import("typing.Optional")
-            return ast.Subscript(
-                value=ast.Name("Optional", ctx=ast.Load()),
-                slice=registry.reference_scalar(type.name),
-            )
-
-        else:
-            return registry.reference_scalar(type.name)
-
-    if isinstance(type, (GraphQLObjectType, GraphQLInterfaceType, GraphQLUnionType)):
+    elif isinstance(type, GraphQLEnumType):
+        annotation = registry.reference_enum(type.name, "", allow_forward=False)
+    elif isinstance(type, GraphQLScalarType):
+        annotation = registry.reference_scalar(type.name)
+    else:
         assert overwrite_final, "Needs to be set"
-        if optional:
-            registry.register_import("typing.Optional")
-            return ast.Subscript(
-                value=ast.Name("Optional", ctx=ast.Load()),
-                slice=ast.Name(id=overwrite_final, ctx=ast.Load()),
-            )
+        annotation = nodes.ref(overwrite_final)
 
-        else:
-            return ast.Name(id=overwrite_final, ctx=ast.Load())
-
-    raise NotImplementedError(
-        f"recurse over {type.__class__.__name__}"
-    )  # pragma: no cover
+    return nodes.optional(annotation, registry) if optional else annotation
 
 
 def recurse_outputtype_label(
@@ -748,82 +682,52 @@ def recurse_outputtype_label(
     optional: bool = True,
     overwrite_final: str | None = None,
 ) -> str:
-    if isinstance(type, GraphQLNonNull):  # pragma: no cover
+    """What the docstring calls :func:`recurse_outputtype_annotation`."""
+    if isinstance(type, GraphQLNonNull):
         return recurse_outputtype_label(
             type.of_type, registry, optional=False, overwrite_final=overwrite_final
         )
 
     if isinstance(type, GraphQLList):
-        inner = list_label(
-            recurse_outputtype_label(
-                type.of_type, registry, overwrite_final=overwrite_final
-            ),
-            registry.config,
+        item = recurse_outputtype_label(
+            type.of_type, registry, overwrite_final=overwrite_final
         )
-        return optional_label(inner, registry.config) if optional else inner
-
-    if isinstance(type, GraphQLEnumType):
-        inner = registry.reference_enum(type.name, "", allow_forward=False).id
-        return optional_label(inner, registry.config) if optional else inner
-
-    if isinstance(type, GraphQLScalarType):
-        inner = registry.reference_scalar(type.name).id
-        return optional_label(inner, registry.config) if optional else inner
-
-    if isinstance(type, (GraphQLObjectType, GraphQLInterfaceType, GraphQLUnionType)):
+        label = list_label(item, registry.config)
+    elif isinstance(type, GraphQLEnumType):
+        label = _label(registry.reference_enum(type.name, "", allow_forward=False))
+    elif isinstance(type, GraphQLScalarType):
+        label = _label(registry.reference_scalar(type.name))
+    else:
         assert overwrite_final, "Needs to be set"
-        return (
-            optional_label(overwrite_final, registry.config)
-            if optional
-            else overwrite_final
-        )
+        label = overwrite_final
 
-    raise NotImplementedError("oisnosin")
+    return optional_label(label, registry.config) if optional else label
+
+
+def _label(reference: ast.expr) -> str:
+    """The name of a class, also of one that is quoted."""
+    if isinstance(reference, ast.Constant):
+        return str(reference.value)
+    return ast.unparse(reference)
 
 
 def recurse_type_label(
     type: TypeNode,
     registry: ClassRegistry,
     optional: bool = True,
-    overwrite_final: str | None = None,
 ) -> str:
+    """What the docstring calls :func:`recurse_type_annotation`."""
     if isinstance(type, NonNullTypeNode):
-        return recurse_type_label(
-            type.type, registry, optional=False, overwrite_final=overwrite_final
-        )
+        return recurse_type_label(type.type, registry, optional=False)
 
     if isinstance(type, ListTypeNode):
-        inner = list_label(
-            recurse_type_label(type.type, registry, overwrite_final=overwrite_final),
-            registry.config,
-        )
-        return optional_label(inner, registry.config) if optional else inner
+        label = list_label(recurse_type_label(type.type, registry), registry.config)
+    elif isinstance(type, NamedTypeNode):
+        label = _label(_reference_input(type.name.value, registry))
+    else:
+        raise NotImplementedError(f"No label for {print_ast(type)}")
 
-    if isinstance(type, NamedTypeNode):
-        if overwrite_final is not None:
-            x = ast.Name(id=overwrite_final, ctx=ast.Load())
-        else:
-            try:
-                x = registry.reference_scalar(type.name.value)
-            except NoScalarFound:
-                try:
-                    x = registry.reference_inputtype(
-                        type.name.value, "", allow_forward=False
-                    )
-                except NoInputTypeFound:
-                    try:
-                        x = registry.reference_enum(
-                            type.name.value, "", allow_forward=False
-                        )
-                    except NoEnumFound as e:
-                        raise NotImplementedError(
-                            f"Could not find correspoinding type labler for {type.name.value}"
-                        ) from e
-
-        label = x.id if isinstance(x, ast.Name) else x.value
-        return optional_label(label, registry.config) if optional else label
-
-    raise NotImplementedError("Not implemented for this type")
+    return optional_label(label, registry.config) if optional else label
 
 
 ParsedValue: TypeAlias = None | str | int | float | bool | list["ParsedValue"] | dict
@@ -934,30 +838,17 @@ def annotate_field_metadata(
     marker; an explicit-null default passes ``ast.Constant(value=None)``). The
     marker classes are resolved through the registry, which either imports a
     user-provided override or emits a generated builtin."""
-    markers = []
+    markers: list[ast.expr] = []
     if default_value_ast is not None:
-        markers.append(
-            ast.Call(
-                func=registry.reference_graphql_default(),
-                args=[default_value_ast],
-                keywords=[],
-            )
-        )
+        marker = registry.reference_graphql_default()
+        markers.append(ast.Call(func=marker, args=[default_value_ast], keywords=[]))
     if deprecation_reason is not None:
-        markers.append(
-            ast.Call(
-                func=registry.reference_deprecated(),
-                args=[ast.Constant(value=deprecation_reason)],
-                keywords=[],
-            )
-        )
+        reason = ast.Constant(value=deprecation_reason)
+        marker = registry.reference_deprecated()
+        markers.append(ast.Call(func=marker, args=[reason], keywords=[]))
 
     if not markers:
         return annotation
 
     registry.register_import("typing.Annotated")
-    return ast.Subscript(
-        value=ast.Name(id="Annotated", ctx=ast.Load()),
-        slice=ast.Tuple(elts=[annotation, *markers], ctx=ast.Load()),
-        ctx=ast.Load(),
-    )
+    return nodes.subscript("Annotated", annotation, *markers)

@@ -3,7 +3,6 @@ from typing import ClassVar
 
 from graphql import (
     GraphQLField,
-    GraphQLInputObjectType,
     GraphQLInterfaceType,
     GraphQLList,
     GraphQLNonNull,
@@ -19,6 +18,7 @@ from graphql.utilities.build_client_schema import GraphQLSchema
 from pydantic import Field, model_validator
 from pydantic_settings import SettingsConfigDict
 
+from turms import nodes
 from turms.config import GeneratorConfig, GraphQLTypes
 from turms.errors import GenerationError
 from turms.plugins.base import Plugin, PluginConfig, rename_deprecated_keys
@@ -29,6 +29,7 @@ from turms.utils import (
     compose_field_documentation,
     generate_pydantic_config,
     get_additional_bases_for_type,
+    import_bases,
     interface_is_extended_by_other_interfaces,
 )
 
@@ -50,167 +51,89 @@ def generate_object_field_annotation(
     graphql_type: GraphQLType,
     parent: str,
     config: GeneratorConfig,
-    plugin_config: ObjectsPluginConfig,
     registry: ClassRegistry,
     is_optional: bool = True,
 ) -> ast.expr:
-    if isinstance(graphql_type, GraphQLScalarType):
-        if is_optional:
-            registry.register_import("typing.Optional")
-            return ast.Subscript(
-                value=ast.Name("Optional", ctx=ast.Load()),
-                slice=registry.reference_scalar(graphql_type.name),
-                ctx=ast.Load(),
-            )
-
-        return registry.reference_scalar(graphql_type.name)
-
-    if isinstance(graphql_type, GraphQLInterfaceType):
-        if is_optional:
-            registry.register_import("typing.Optional")
-            return ast.Subscript(
-                value=ast.Name("Optional", ctx=ast.Load()),
-                slice=registry.reference_interface(graphql_type.name, parent),
-                ctx=ast.Load(),
-            )
-
-        return registry.reference_interface(graphql_type.name, parent)
-
-    if isinstance(graphql_type, GraphQLObjectType):
-        if is_optional:
-            registry.register_import("typing.Optional")
-            return ast.Subscript(
-                value=ast.Name("Optional", ctx=ast.Load()),
-                slice=registry.reference_object(graphql_type.name, parent),
-                ctx=ast.Load(),
-            )
-        return registry.reference_object(graphql_type.name, parent)
-
-    if isinstance(graphql_type, GraphQLUnionType):
-        if is_optional:
-            registry.register_import("typing.Optional")
-            registry.register_import("typing.Union")
-            return ast.Subscript(
-                value=ast.Name("Optional", ctx=ast.Load()),
-                slice=ast.Subscript(
-                    value=ast.Name("Union", ctx=ast.Load()),
-                    slice=ast.Tuple(
-                        elts=[
-                            generate_object_field_annotation(
-                                union_type,
-                                parent,
-                                config,
-                                plugin_config,
-                                registry,
-                                is_optional=False,
-                            )
-                            for union_type in graphql_type.types
-                        ],
-                        ctx=ast.Load(),
-                    ),
-                ),
-                ctx=ast.Load(),
-            )
-        registry.register_import("typing.Union")
-
-        return ast.Subscript(
-            value=ast.Name("Union", ctx=ast.Load()),
-            slice=ast.Tuple(
-                elts=[
-                    generate_object_field_annotation(
-                        union_type,
-                        parent,
-                        config,
-                        plugin_config,
-                        registry,
-                        is_optional=False,
-                    )
-                    for union_type in graphql_type.types
-                ],
-                ctx=ast.Load(),
-            ),
-            ctx=ast.Load(),
-        )
-
-    if isinstance(graphql_type, GraphQLEnumType):
-        if is_optional:
-            registry.register_import("typing.Optional")
-            return ast.Subscript(
-                value=ast.Name("Optional", ctx=ast.Load()),
-                slice=registry.reference_enum(
-                    graphql_type.name,
-                    parent,
-                    allow_forward=not config.force_plugin_order,
-                ),
-                ctx=ast.Load(),
-            )
-        return registry.reference_enum(
-            graphql_type.name, parent, allow_forward=not config.force_plugin_order
-        )
-
     if isinstance(graphql_type, GraphQLNonNull):
         return generate_object_field_annotation(
-            graphql_type.of_type,
-            parent,
-            config,
-            plugin_config,
-            registry,
-            is_optional=False,
+            graphql_type.of_type, parent, config, registry, is_optional=False
         )
 
-    if isinstance(graphql_type, GraphQLList):
+    annotation: ast.expr
+    if isinstance(graphql_type, GraphQLScalarType):
+        annotation = registry.reference_scalar(graphql_type.name)
+    elif isinstance(graphql_type, GraphQLInterfaceType):
+        annotation = registry.reference_interface(graphql_type.name, parent)
+    elif isinstance(graphql_type, GraphQLObjectType):
+        annotation = registry.reference_object(graphql_type.name, parent)
+    elif isinstance(graphql_type, GraphQLEnumType):
+        annotation = registry.reference_enum(
+            graphql_type.name, parent, allow_forward=not config.force_plugin_order
+        )
+    elif isinstance(graphql_type, GraphQLUnionType):
+        registry.register_import("typing.Union")
+        annotation = nodes.subscript(
+            "Union",
+            *(
+                generate_object_field_annotation(
+                    member, parent, config, registry, is_optional=False
+                )
+                for member in graphql_type.types
+            ),
+        )
+    elif isinstance(graphql_type, GraphQLList):
+        item = generate_object_field_annotation(
+            graphql_type.of_type, parent, config, registry
+        )
+        freeze = config.freeze
         if (
-            config.freeze.enabled
-            and GraphQLTypes.OBJECT in config.freeze.types
-            and config.freeze.convert_list_to_tuple
+            freeze.enabled
+            and GraphQLTypes.OBJECT in freeze.types
+            and freeze.convert_list_to_tuple
         ):
             registry.register_import("typing.Tuple")
-
-            def list_builder(x: ast.expr) -> ast.Subscript:
-                return ast.Subscript(
-                    value=ast.Name("Tuple", ctx=ast.Load()),
-                    slice=ast.Tuple(elts=[x, ast.Constant(value=...)], ctx=ast.Load()),
-                    ctx=ast.Load(),
-                )
-
+            annotation = nodes.subscript("Tuple", item, ast.Constant(value=...))
         else:
             registry.register_import("typing.List")
+            annotation = nodes.subscript("List", item)
+    else:
+        raise NotImplementedError(f"Unknown output type {repr(graphql_type)}")
 
-            def list_builder(x: ast.expr) -> ast.Subscript:
-                return ast.Subscript(
-                    value=ast.Name("List", ctx=ast.Load()), slice=x, ctx=ast.Load()
-                )
+    return nodes.optional(annotation, registry) if is_optional else annotation
 
-        if is_optional:
-            registry.register_import("typing.Optional")
-            return ast.Subscript(
-                value=ast.Name("Optional", ctx=ast.Load()),
-                slice=list_builder(
-                    generate_object_field_annotation(
-                        graphql_type.of_type,
-                        parent,
-                        config,
-                        plugin_config,
-                        registry,
-                        is_optional=True,
-                    )
-                ),
-                ctx=ast.Load(),
-            )
 
-        registry.register_import("typing.List")
-        return list_builder(
-            generate_object_field_annotation(
-                graphql_type.of_type,
-                parent,
-                config,
-                plugin_config,
-                registry,
-                is_optional=True,
-            )
-        )
+def _field(
+    key: str,
+    field: GraphQLField,
+    parent: str,
+    config: GeneratorConfig,
+    registry: ClassRegistry,
+) -> list[ast.stmt]:
+    """A field of an object, with its documentation after it."""
+    name = registry.generate_node_name(key)
+    keywords: list[ast.keyword] = []
+    if not isinstance(field.type, GraphQLNonNull):
+        keywords.append(nodes.keyword("default", None))
+    if name != key:
+        keywords.append(nodes.keyword("alias", key))
+    if keywords:
+        registry.register_import("pydantic.Field")
 
-    raise NotImplementedError(f"Unknown input type {repr(graphql_type)}")
+    annotation = annotate_field_metadata(
+        generate_object_field_annotation(field.type, parent, config, registry),
+        registry,
+        deprecation_reason=field.deprecation_reason,
+    )
+    value = nodes.call("Field", keywords=keywords) if keywords else None
+    documentation = compose_field_documentation(
+        description=field.description,
+        deprecation_reason=field.deprecation_reason,
+        include_metadata=config.document_field_metadata,
+    )
+    return [
+        nodes.field(name, annotation, value),
+        *([nodes.docstring(documentation)] if documentation else []),
+    ]
 
 
 def generate_types(
@@ -219,208 +142,67 @@ def generate_types(
     plugin_config: ObjectsPluginConfig,
     registry: ClassRegistry,
 ) -> list[ast.AST]:
+    tree: list[ast.AST] = []
+    implementations: dict[str, list[str]] = {}
+    """By interface, the classes that implement it."""
+    interfaces: dict[str, str] = {}
+    """By interface, its own class."""
 
-    tree = []
+    types = [
+        type
+        for type in client_schema.type_map.values()
+        if isinstance(type, (GraphQLObjectType, GraphQLInterfaceType))
+        and not (plugin_config.skip_underscore and type.name.startswith("_"))
+        and not (plugin_config.skip_double_underscore and type.name.startswith("__"))
+    ]
+    # Interfaces first: their implementations inherit from them
+    types.sort(key=lambda type: isinstance(type, GraphQLObjectType))
 
-    objects = {
-        key: value
-        for key, value in client_schema.type_map.items()
-        if isinstance(value, GraphQLObjectType)
-        and not isinstance(value, GraphQLInputObjectType)
-        or isinstance(value, GraphQLInterfaceType)
-    }
+    for type in types:
+        bases = get_additional_bases_for_type(type.name, config, registry)
+        if isinstance(type, GraphQLInterfaceType):
+            name = interfaces[type.name] = registry.generate_interface(type.name)
+        else:
+            name = registry.generate_objecttype(type.name)
 
-    sorted_objects = {
-        k: v
-        for k, v in sorted(
-            objects.items(),
-            key=lambda item: isinstance(item[1], GraphQLInterfaceType),
-            reverse=True,
+        for interface in type.interfaces:
+            implementations.setdefault(interface.name, []).append(name)
+            others = set(type.interfaces) - {interface}
+            if not interface_is_extended_by_other_interfaces(interface, others):
+                bases.append(nodes.ref(registry.inherit_interface(interface.name)))
+
+        body: list[ast.stmt] = []
+        if type.description:
+            body.append(nodes.docstring(type.description))
+        for key, field in type.fields.items():
+            body += _field(key, field, name, config, registry)
+        body += generate_pydantic_config(
+            GraphQLTypes.OBJECT, config, registry, type.name
         )
-    }
-
-    interface_map: dict[
-        str, list[str]
-    ] = {}  # A list of interfaces with the union classes attached
-    interface_base_map: dict[
-        str, str
-    ] = {}  # A list of interfaces with its respective base
-
-    for base in plugin_config.object_bases:
-        registry.register_import(base)
-
-    for key, object_type in sorted_objects.items():
-        additional_bases = get_additional_bases_for_type(
-            object_type.name, config, registry
-        )
-
-        if plugin_config.skip_underscore and key.startswith("_"):
-            continue
-
-        if plugin_config.skip_double_underscore and key.startswith("__"):
-            continue
-
-        if isinstance(object_type, GraphQLObjectType):
-            classname = registry.generate_objecttype(key)
-        if isinstance(object_type, GraphQLInterfaceType):
-            classname = registry.generate_interface(key)
-            interface_base_map[key] = classname
-
-        for interface in object_type.interfaces:
-            # Populate the Union_classed
-            interface_map.setdefault(interface.name, []).append(classname)
-
-            other_interfaces = set(object_type.interfaces) - {interface}
-            if not interface_is_extended_by_other_interfaces(
-                interface, other_interfaces
-            ):
-                additional_bases.append(
-                    ast.Name(
-                        id=registry.inherit_interface(interface.name),
-                        ctx=ast.Load(),
-                    )
-                )
-
-        fields = (
-            [ast.Expr(value=ast.Constant(value=object_type.description))]
-            if object_type.description
-            else []
-        )
-
-        for value_key, value in object_type.fields.items():
-            value: GraphQLField
-            field_name = registry.generate_node_name(value_key)
-
-            keywords = []
-            if not isinstance(value.type, GraphQLNonNull):
-                keywords.append(
-                    ast.keyword(arg="default", value=ast.Constant(value=None))
-                )
-
-            annotation = generate_object_field_annotation(
-                value.type,
-                classname,
-                config,
-                plugin_config,
-                registry,
-                is_optional=True,
-            )
-            # Record deprecation as an Annotated marker (output fields have no
-            # client-relevant default value).
-            annotation = annotate_field_metadata(
-                annotation, registry, deprecation_reason=value.deprecation_reason
-            )
-
-            if field_name != value_key:
-                registry.register_import("pydantic.Field")
-                assign = ast.AnnAssign(
-                    target=ast.Name(field_name, ctx=ast.Store()),
-                    annotation=annotation,
-                    value=ast.Call(
-                        func=ast.Name(id="Field", ctx=ast.Load()),
-                        args=[],
-                        keywords=keywords
-                        + [
-                            ast.keyword(
-                                arg="alias", value=ast.Constant(value=value_key)
-                            )
-                        ],
-                    ),
-                    simple=1,
-                )
-            else:
-                if keywords:
-                    registry.register_import("pydantic.Field")
-                assign = ast.AnnAssign(
-                    target=ast.Name(value_key, ctx=ast.Store()),
-                    annotation=annotation,
-                    value=(
-                        ast.Call(
-                            func=ast.Name(id="Field", ctx=ast.Load()),
-                            args=[],
-                            keywords=keywords,
-                        )
-                        if keywords
-                        else None
-                    ),
-                    simple=1,
-                )
-
-            # Deprecation lives on the Annotated marker; the comment folds the
-            # description and deprecation warning (unless opted out).
-            potential_comment = compose_field_documentation(
-                description=value.description,
-                deprecation_reason=value.deprecation_reason,
-                include_metadata=config.document_field_metadata,
-            )
-
-            if potential_comment:
-                fields += [
-                    assign,
-                    ast.Expr(value=ast.Constant(value=potential_comment)),
-                ]
-
-            else:
-                fields += [assign]
-
         tree.append(
-            ast.ClassDef(
-                classname,
-                bases=additional_bases
-                + [
-                    ast.Name(id=base.split(".")[-1], ctx=ast.Load())
-                    for base in plugin_config.object_bases
-                ],
-                decorator_list=[],
-                keywords=[],
-                body=registry.class_fields_for(
-                    key,
-                    fields
-                    + generate_pydantic_config(
-                        GraphQLTypes.OBJECT, config, registry, key
-                    ),
-                ),
+            nodes.class_def(
+                name,
+                [*bases, *import_bases(plugin_config.object_bases, registry)],
+                registry.class_fields_for(type.name, body),
             )
         )
 
-    for interface, union_class_names in interface_map.items():
-        registry.register_import("typing.Union")
-        tree.append(
-            ast.Assign(
-                targets=[ast.Name(id=interface, ctx=ast.Store())],
-                value=ast.Subscript(
-                    value=ast.Name("Union", ctx=ast.Load()),
-                    slice=ast.Tuple(
-                        elts=[
-                            ast.Name(id=clsname, ctx=ast.Load())
-                            for clsname in union_class_names
-                        ],
-                        ctx=ast.Load(),
-                    ),
-                    ctx=ast.Load(),
-                ),
-            )
-        )
+    for interface, classes in implementations.items():
+        members = nodes.union(classes, registry, collapse=False)
+        tree.append(nodes.assign(interface, members))
 
-    unimplemented_interfaces = {
-        interface: baseclass
-        for interface, baseclass in interface_base_map.items()
-        if interface not in interface_map
+    unimplemented = {
+        interface: name
+        for interface, name in interfaces.items()
+        if interface not in implementations
     }
-    if unimplemented_interfaces:
-        if config.always_resolve_interfaces:
-            raise GenerationError(
-                f"Interfaces {unimplemented_interfaces.keys()} have no types implementing it. And we have set always_resolve_interfaces to true. Make sure your schema is correct"
-            )
-
-        for interface, baseclass in unimplemented_interfaces.items():
-            registry.warn(f"Interface {interface} has no types implementing it")
-            tree.append(
-                ast.Assign(
-                    targets=[ast.Name(id=interface, ctx=ast.Store())],
-                    value=ast.Name(baseclass, ctx=ast.Load()),
-                )
-            )
+    if unimplemented and config.always_resolve_interfaces:
+        raise GenerationError(
+            f"Interfaces {unimplemented.keys()} have no types implementing it. And we have set always_resolve_interfaces to true. Make sure your schema is correct"
+        )
+    for interface, name in unimplemented.items():
+        registry.warn(f"Interface {interface} has no types implementing it")
+        tree.append(nodes.assign(interface, nodes.ref(name)))
 
     return tree
 
