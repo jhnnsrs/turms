@@ -562,11 +562,19 @@ def generate_fragment(
         for sub_node in sub_nodes:
             if isinstance(sub_node, FragmentSpreadNode):
                 # Spread nodes are like inheritance
-                # We are dealing with a fragment that is a union
-                implementation_map = registry.get_union_fragment_members(
-                    sub_node.name.value
-                )
-                for k, v in implementation_map.items():
+                on_type = registry.get_fragment_type(sub_node.name.value)
+                if isinstance(on_type, GraphQLUnionType):
+                    members = registry.get_union_fragment_members(sub_node.name.value)
+                elif isinstance(on_type, GraphQLInterfaceType):
+                    members = registry.get_interface_fragment_implementations(
+                        sub_node.name.value
+                    )
+                else:
+                    # A fragment on one member says something of that member only.
+                    members = {
+                        on_type.name: registry.inherit_fragment(sub_node.name.value)
+                    }
+                for k, v in members.items():
                     member_class_base_classes.setdefault(k, []).append(v)
 
             elif isinstance(sub_node, FieldNode):
@@ -581,7 +589,7 @@ def generate_fragment(
                 for field in sub_node.selection_set.selections:
                     if isinstance(field, FragmentSpreadNode):
                         member_class_base_classes.setdefault(on_type_name, []).append(
-                            field.name.value
+                            registry.inherit_fragment(field.name.value)
                         )
                         continue
 

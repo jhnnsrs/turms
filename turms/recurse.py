@@ -183,36 +183,37 @@ def recurse_annotation(
                 subtree.append(cls)
                 union_class_names.append(inline_fragment_name)
 
+        if not union_class_names:
+            raise GenerationError(
+                f"Field '{node.name.value}' selects nothing of the union "
+                f"'{type.name}'. Please spread a fragment on it."
+            )
+
+        union: ast.Subscript | ast.Name = ast.Name(
+            id=union_class_names[0], ctx=ast.Load()
+        )
         if len(union_class_names) > 1:
             registry.register_import("typing.Union")
-            union_slice = ast.Tuple(
-                elts=[
-                    ast.Name(id=clsname, ctx=ast.Load())
-                    for clsname in union_class_names
-                ],
+            union = ast.Subscript(
+                value=ast.Name("Union", ctx=ast.Load()),
+                slice=ast.Tuple(
+                    elts=[
+                        ast.Name(id=clsname, ctx=ast.Load())
+                        for clsname in union_class_names
+                    ],
+                    ctx=ast.Load(),
+                ),
                 ctx=ast.Load(),
             )
 
-            if is_optional:
-                registry.register_import("typing.Optional")
-
-                return ast.Subscript(
-                    value=ast.Name("Optional", ctx=ast.Load()),
-                    slice=ast.Subscript(
-                        value=ast.Name("Union", ctx=ast.Load()),
-                        slice=union_slice,
-                    ),
-                    ctx=ast.Load(),
-                )
-            else:
-                registry.register_import("typing.Union")
-                return ast.Subscript(
-                    value=ast.Name("Union", ctx=ast.Load()),
-                    slice=union_slice,
-                    ctx=ast.Load(),
-                )
-        else:
-            return ast.Name(id=union_class_names[0], ctx=ast.Load())
+        if is_optional:
+            registry.register_import("typing.Optional")
+            return ast.Subscript(
+                value=ast.Name("Optional", ctx=ast.Load()),
+                slice=union,
+                ctx=ast.Load(),
+            )
+        return union
 
     if isinstance(type, GraphQLInterfaceType):
         # Lets Create Base Class to Inherit from for this
