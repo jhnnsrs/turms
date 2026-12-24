@@ -117,6 +117,19 @@ else:
             delattr(owner, name)
 """
 
+# What a caller provided, out of everything a function takes. ``builtins.object``: see
+# ``turms.plugins.funcs.dict_str_object_annotation``.
+_GIVEN_SRC = """
+def _given(values: dict[str, builtins.object]) -> dict[str, builtins.object]:
+    return {{key: value for key, value in values.items() if value is not {unset}}}
+"""
+
+# The base of the models with ``defer_build``.
+_DEFERRED_MODEL_SRC = """
+class _DeferredModel(BaseModel):
+    model_config = ConfigDict(defer_build=True)
+"""
+
 
 built_in_map = {
     "__TypeKind": ast.ClassDef(
@@ -166,6 +179,7 @@ built_in_map = {
     "UNSET": ast.parse(_UNSET_SRC).body,
     "GraphQLDefault": ast.parse(_GRAPHQL_DEFAULT_SRC).body[0],
     "Deprecated": ast.parse(_DEPRECATED_SRC).body[0],
+    "_DeferredModel": ast.parse(_DEFERRED_MODEL_SRC).body,
     "_signature_only": ast.parse(_SIGNATURE_ONLY_SRC).body,
 }  # builtin map provides the default types for any schema if they are referenced
 
@@ -194,6 +208,12 @@ class ClassRegistry:
         }
         # map of fragment typename to the strinigify graphql document
         self.fragment_document_map: dict[str, str] = {}
+        # and to the fragments it spreads itself
+        self.fragment_spread_map: dict[str, set[str]] = {}
+        self._fragment_texts: set[str] = set()
+
+        #: GraphQL types a class already carries the description of
+        self._described: set[str] = set()
 
         self.enum_class_map: dict[str, str] = {}
         self.inputtype_class_map: dict[str, str] = {}
@@ -865,7 +885,11 @@ class ClassRegistry:
 
         # Sorted for the same reason as the imports above: `_builtins` is a set.
         for built_in in sorted(self._builtins):
-            node = built_in_map[built_in]
+            node = (
+                ast.parse(_GIVEN_SRC.format(unset=self.reference_unset().id)).body
+                if built_in == "_given"
+                else built_in_map[built_in]
+            )
             if built_in == "Deprecated" and not self.config.use_union_operator:
                 node = _DEPRECATED_PRE_PEP604
             if isinstance(node, list):
@@ -898,14 +922,50 @@ class ClassRegistry:
 
         return tree
 
-    def register_fragment_document(self, typename: str, document: str) -> None:
+    def register_fragment_document(
+        self, typename: str, document: str, spreads: set[str]
+    ) -> None:
         assert typename not in self.fragment_document_map, (
             f"{typename} already registered"
         )
         self.fragment_document_map[typename] = document
+        self.fragment_spread_map[typename] = spreads
 
-    def get_fragment_document(self, typename: str) -> str:
-        return self.fragment_document_map[typename]
+    def reference_fragment_text(self, fragmentname: str) -> ast.Name:
+        """The module level string that holds a fragment's own text."""
+        self._fragment_texts.add(fragmentname)
+        return ast.Name(id=f"_fragment_{fragmentname}", ctx=ast.Load())
+
+    def generate_fragment_texts(self) -> list[ast.stmt]:
+        """The fragment texts that were referenced, one string each."""
+        return [
+            ast.Assign(
+                targets=[ast.Name(id=f"_fragment_{name}", ctx=ast.Store())],
+                value=ast.Constant(value=text),
+            )
+            for name, text in self.fragment_document_map.items()
+            if name in self._fragment_texts
+        ]
+
+    def mark_described(self, typename: str) -> None:
+        """Say that a class of its own describes this type."""
+        self._described.add(typename)
+
+    def describe_once(self, type_: GraphQLNamedType) -> list[ast.Expr]:
+        """The type's description as a docstring, on the first class that asks for it.
+
+        A type selected in many places has a class for each: one description will do."""
+        if not type_.description or type_.name in self._described:
+            return []
+        self.mark_described(type_.name)
+        return [ast.Expr(value=ast.Constant(value=type_.description))]
+
+    def reference_given(self) -> ast.Name:
+        """The function that drops the arguments a caller left ``UNSET``."""
+        self.reference_unset()
+        self.register_import("builtins")
+        self.register_builtin("_given")
+        return ast.Name(id="_given", ctx=ast.Load())
 
     def reference_unset(self) -> ast.Name:
         """Returns the name of the UNSET sentinel instance, importing the user's

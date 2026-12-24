@@ -85,7 +85,7 @@ def load_introspection_from_url(
 
 
 def load_dsl_from_url(
-    url: AnyHttpUrl, headers: dict[str, str] | None = None
+    url: AnyHttpUrl | str, headers: dict[str, str] | None = None
 ) -> DSLString:
     try:  # pragma: no cover
         import requests  # pragma: no cover
@@ -132,11 +132,8 @@ def load_dsl_from_glob(
     if len(schema_glob) == 0:
         raise GenerationError(f"No files found for glob string {glob_string}")
 
-    dsl_string = ""
-    for file in schema_glob:
-        dsl_string += load_dsl_from_file(file)
-
-    return dsl_string
+    # Joined by a line break: a comment ending one file takes nothing of the next
+    return "\n".join(load_dsl_from_file(file) for file in schema_glob)
 
 
 def load_introspection_from_glob(

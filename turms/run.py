@@ -36,7 +36,14 @@ from turms.parsers.base import Parser
 from turms.plugins.base import Plugin
 from turms.processors.base import Processor
 from turms.registry import ClassRegistry
-from turms.split import BASE_MODULE, FLOW_LIMIT, assign_module, flow_steps, split_tree
+from turms.split import (
+    BASE_MODULE,
+    DOCUMENTS_MODULE,
+    FLOW_LIMIT,
+    assign_module,
+    flow_steps,
+    split_tree,
+)
 from turms.stylers.base import Styler
 
 from .errors import GenerationError
@@ -368,7 +375,7 @@ def load_raw_dsl_from_schema_type(schema: SchemaType) -> str | None:
     """
     try:
         if isinstance(schema, dict):
-            return " ".join(
+            return "\n".join(
                 load_dsl_from_url(key, value.headers) for key, value in schema.items()
             )
 
@@ -387,7 +394,7 @@ def load_raw_dsl_from_schema_type(schema: SchemaType) -> str | None:
                         if is_url(item)
                         else load_dsl_from_glob(item)
                     )
-            return " ".join(substrings) if substrings else None
+            return "\n".join(substrings) if substrings else None
 
         if isinstance(schema, str):
             return (
@@ -432,7 +439,7 @@ def build_schema_from_schema_type(
             for key, value in schema.items():
                 dsl_subschemas.append(load_dsl_from_url(key, value.headers))
 
-            return build_ast_schema(parse(" ".join(dsl_subschemas)))
+            return build_ast_schema(parse("\n".join(dsl_subschemas)))
 
     if isinstance(schema, list):
         if len(schema) == 1:
@@ -445,15 +452,15 @@ def build_schema_from_schema_type(
             dsl_subschemas = []
 
             for item in schema:
-                if is_url(item):
-                    dsl_subschemas.append(load_dsl_from_url(item))
                 if isinstance(item, dict):
                     for key, value in item.items():
                         dsl_subschemas.append(load_dsl_from_url(key, value.headers))
-                if isinstance(item, str):
-                    dsl_subschemas.append(load_dsl_from_glob(item))
+                elif is_url(str(item)):
+                    dsl_subschemas.append(load_dsl_from_url(item))
+                else:
+                    dsl_subschemas.append(load_dsl_from_glob(str(item)))
 
-            return build_ast_schema(parse(" ".join(dsl_subschemas)))
+            return build_ast_schema(parse("\n".join(dsl_subschemas)))
 
     if is_url(schema):
         try:
@@ -579,6 +586,28 @@ def parse_asts_to_string(generated_ast: Sequence[ast.AST]) -> str:
     return ast.unparse(ast.fix_missing_locations(module))
 
 
+def defer_models(tree: Sequence[ast.AST], registry: ClassRegistry) -> None:
+    """Swap ``BaseModel`` for a base that builds a model on its first use."""
+    deferred = False
+    for root in tree:
+        for node in ast.walk(root):
+            if not isinstance(node, ast.ClassDef):
+                continue
+            for base in node.bases:
+                if isinstance(base, ast.Name) and base.id == "BaseModel":
+                    base.id = "_DeferredModel"
+                    deferred = True
+    if not deferred:
+        registry.warn(
+            "defer_build changes nothing: no generated class has BaseModel as a base. "
+            "Set it in the model_config of the bases you configured."
+        )
+        return
+    registry.register_import("pydantic.BaseModel")
+    registry.register_import("pydantic.ConfigDict")
+    registry.register_builtin("_DeferredModel")
+
+
 def generate_ast(
     config: GeneratorConfig,
     schema: GraphQLSchema,
@@ -632,10 +661,17 @@ def generate_ast(
     global_tree = modernize_annotations(global_tree, config, registry)
     global_tree = quote_signatures(global_tree)
 
+    if config.defer_build:
+        defer_models(global_tree, registry)
+
+    # The builtins first: one may need an import of its own
     builtins = registry.generate_builtins()
     assign_module(builtins, BASE_MODULE)
-    global_tree = registry.generate_imports() + builtins + global_tree
-    if not skip_forwards:
+    texts = registry.generate_fragment_texts()
+    assign_module(texts, DOCUMENTS_MODULE)
+    global_tree = registry.generate_imports() + builtins + texts + global_tree
+    # A rebuild builds at once; a deferred model finds what it names on its first use
+    if not skip_forwards and not config.defer_build:
         global_tree += registry.generate_forward_refs()
 
     return global_tree

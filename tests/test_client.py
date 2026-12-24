@@ -76,7 +76,10 @@ def generate(schema: GraphQLSchema, **client_config: Any) -> list[ast.AST]:
 def method_names(generated: list[ast.AST], class_name: str = "BeastApi") -> list[str]:
     module = ast.parse(parse_to_code(generated))
     assert not [
-        n for n in module.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+        n
+        for n in module.body
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and not n.name.startswith("_")
     ], "no free functions are generated"
     (client,) = [
         n for n in module.body if isinstance(n, ast.ClassDef) and n.name == class_name

@@ -396,8 +396,8 @@ class GeneratorConfig(BaseSettings):
     generated_name: str = "schema.py"
     """ The name of the generated file within the output directory"""
     split: bool = False
-    """Write enums, inputs, fragments and operations each to a module of their own
-    (`schema_enums.py`, ...), which the generated file imports and exports. For large
+    """Write enums, inputs, fragments, documents and operations each to a module of
+    their own (`schema_enums.py`, ...), which the generated file imports and exports. For large
     schemas: a type checker stops following a module past a size"""
     documents: str | None = None
     """The documents to parse. Setting this will overwrite the documents in the graphql config"""
@@ -492,6 +492,12 @@ class GeneratorConfig(BaseSettings):
 
     skip_forwards: bool = False
     """Skip generating automatic forwards reference for the generated models"""
+
+    defer_build: bool = False
+    """Build each pydantic model on its first use instead of at import.
+
+    A large module imports much faster. What cannot be built, such as a base that breaks
+    a field, then shows on first use and not at import."""
 
     min_python_version: PythonVersion = Field(
         default="3.10",

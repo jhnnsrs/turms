@@ -21,13 +21,12 @@ from pydantic_settings import SettingsConfigDict
 from turms.config import GeneratorConfig, PythonType
 from turms.plugins.base import Plugin, PluginConfig
 from turms.plugins.funcs import (
-    dict_str_object_annotation,
+    generate_input_dict,
     generate_input_type_descriptions,
     generate_input_type_params,
 )
 from turms.referencer import create_reference_registry_from_documents
 from turms.registry import ClassRegistry
-from turms.schema_lookup import input_field_is_required
 from turms.utils import parse_documents
 
 
@@ -46,11 +45,6 @@ class InputFuncsPluginConfig(PluginConfig):
     prepend: str = ""
     """Optional prefix for the generated factory function name."""
     extract_documentation: bool = True
-
-
-#: Name of the generated argument-assembly local. Underscored so an input type with a field
-#: called ``data`` cannot shadow the generated function's own parameter of that name.
-INPUT_DATA_NAME = "_data"
 
 
 def generate_input_func(
@@ -90,51 +84,10 @@ def generate_input_func(
         )
         body.append(ast.Expr(value=ast.Constant(value=doc)))
 
-    # _data: Dict[str, object] = {}
-    body.append(
-        ast.AnnAssign(
-            target=ast.Name(id=INPUT_DATA_NAME, ctx=ast.Store()),
-            annotation=dict_str_object_annotation(registry),
-            value=ast.Dict(keys=[], values=[]),
-            simple=1,
-        )
-    )
-
-    for value_key, value in input_type.fields.items():
-        field_param = registry.generate_node_name(value_key)
-        # Key by the GraphQL field name (the model's alias) so construction works
-        # regardless of populate_by_name.
-        subscript = ast.Subscript(
-            value=ast.Name(id=INPUT_DATA_NAME, ctx=ast.Load()),
-            slice=ast.Constant(value=value_key),
-            ctx=ast.Store(),
-        )
-        param_value = ast.Name(id=field_param, ctx=ast.Load())
-
-        if input_field_is_required(value):
-            # required -> always present
-            body.append(ast.Assign(targets=[subscript], value=param_value))
-        else:
-            # optional -> only set when the caller provided it (not UNSET)
-            body.append(
-                ast.If(
-                    test=ast.Compare(
-                        left=ast.Name(id=field_param, ctx=ast.Load()),
-                        ops=[ast.IsNot()],
-                        comparators=[registry.reference_unset()],
-                    ),
-                    body=[
-                        ast.Assign(
-                            targets=[subscript],
-                            value=ast.Name(id=field_param, ctx=ast.Load()),
-                        )
-                    ],
-                    orelse=[],
-                )
-            )
+    values = generate_input_dict(input_type, registry)
 
     if is_union_target:
-        # return TypeAdapter(ClassName).validate_python(data)
+        # return TypeAdapter(ClassName).validate_python(_given({...}))
         registry.register_import("pydantic.TypeAdapter")
         body.append(
             ast.Return(
@@ -148,15 +101,15 @@ def generate_input_func(
                         attr="validate_python",
                         ctx=ast.Load(),
                     ),
-                    args=[ast.Name(id=INPUT_DATA_NAME, ctx=ast.Load())],
+                    args=[values],
                     keywords=[],
                 )
             )
         )
     else:
-        # return ClassName.model_validate(_data)
+        # return ClassName.model_validate(_given({...}))
         #
-        # Validated rather than splatted as `ClassName(**_data)`: the buffer is keyed by GraphQL
+        # Validated rather than splatted as `ClassName(**values)`: the dict is keyed by GraphQL
         # field name and typed `Dict[str, object]`, and `object` is not assignable to a typed
         # field, so `**` would not check. `model_validate` takes the mapping whole, resolves the
         # same aliases, and leaves `exclude_unset` reporting exactly the keys that were set --
@@ -169,7 +122,7 @@ def generate_input_func(
                         attr="model_validate",
                         ctx=ast.Load(),
                     ),
-                    args=[ast.Name(id=INPUT_DATA_NAME, ctx=ast.Load())],
+                    args=[values],
                     keywords=[],
                 )
             )

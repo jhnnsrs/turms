@@ -14,6 +14,9 @@ from turms.errors import GenerationError
 BASE_MODULE = "base"
 """Where the helpers the other modules share go (``UNSET``, ``GraphQLDefault``, ...)."""
 
+DOCUMENTS_MODULE = "documents"
+"""Where the fragment texts go that the documents are put together from."""
+
 _MODULE = "_turms_module"
 """The attribute a statement carries its module in, through what rewrites it."""
 
@@ -202,12 +205,17 @@ def split_tree(tree: Sequence[ast.AST], stem: str) -> dict[str, list[ast.stmt]]:
     for name, body in bodies.items():
         head = _imports_of(imports, uses[name])
         for other in sorted(needs[name]):
-            names = sorted(n for n, module in owner.items() if module == other)
+            names = sorted(
+                n
+                for n, module in owner.items()
+                if module == other and (not n.startswith("_") or n in uses[name])
+            )
             if name == stem:
                 # `X as X` tells a type checker that X is exported from here
                 aliases = [ast.alias(name=n, asname=n) for n in names]
             else:
                 aliases = [ast.alias(name=n) for n in names if n in uses[name]]
-            head.append(ast.ImportFrom(module=other, names=aliases, level=1))
+            if aliases:
+                head.append(ast.ImportFrom(module=other, names=aliases, level=1))
         modules[name] = [*head, *body]
     return modules

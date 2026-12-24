@@ -17,6 +17,7 @@ from graphql import (
     NamedTypeNode,
     VariableNode,
     get_named_type,
+    get_nullable_type,
 )
 from graphql.language.ast import (
     FieldNode,
@@ -32,6 +33,7 @@ from pydantic import BaseModel, Field
 from pydantic_settings import SettingsConfigDict
 
 from turms.config import GeneratorConfig, PythonType
+from turms.errors import GenerationError
 from turms.gql import gql_operation_names
 from turms.plugins.base import Plugin, PluginConfig
 from turms.registry import ClassRegistry
@@ -313,33 +315,20 @@ def generate_input_annotation(
     raise NotImplementedError(f"Unknown input type {type}")
 
 
-def generate_input_description(
-    type: GraphQLInputObjectType,
-    registry: ClassRegistry,
-    is_optional: bool = True,
-) -> str:
-    if isinstance(type, GraphQLScalarType):
-        return type.description or ""
+def generate_input_description(type: GraphQLInputType) -> str:
+    """What an argument without a description of its own is said to be.
 
-    if isinstance(type, GraphQLInputObjectType):
-        return type.description or ""
-
-    if isinstance(type, GraphQLEnumType):
-        return type.name or ""
-
+    An input type's description, and otherwise only the type's name: what a scalar
+    says of itself says nothing about the argument."""
     if isinstance(type, GraphQLNonNull):
-        return (
-            generate_input_description(type.of_type, registry, is_optional=False)
-            + " (required)"
-        )
-
+        return f"{generate_input_description(type.of_type)} (required)"
     if isinstance(type, GraphQLList):
-        return (
-            generate_input_description(type.of_type, registry, is_optional=True)
-            + " (list)"
-        )
-
-    raise NotImplementedError(f"Unknown input type {type}")
+        # The elements' own (required) would read as the argument's
+        element = get_nullable_type(type.of_type)
+        return f"{generate_input_description(element)} (list)"
+    if isinstance(type, GraphQLInputObjectType) and type.description:
+        return type.description
+    return type.name
 
 
 def generate_input_type_descriptions(
@@ -348,7 +337,7 @@ def generate_input_type_descriptions(
     description = ""
 
     for value_key, value in input_type.fields.items():
-        description += f"    {registry.generate_parameter_name(value_key)}: {value.description or generate_input_description(value.type, registry)}\n"
+        description += f"    {registry.generate_parameter_name(value_key)}: {value.description or generate_input_description(value.type)}\n"
 
     return description
 
@@ -622,22 +611,33 @@ def generate_parameters(
     )
 
 
-def _guarded_variable_assign(
-    target_subscript: ast.Subscript,
-    param_name: str,
-    value_expr: ast.expr,
-    registry: ClassRegistry,
-) -> ast.If:
-    """``if <param_name> is not UNSET: <target_subscript> = <value_expr>``"""
-    return ast.If(
-        test=ast.Compare(
-            left=ast.Name(id=param_name, ctx=ast.Load()),
-            ops=[ast.IsNot()],
-            comparators=[registry.reference_unset()],
-        ),
-        body=[ast.Assign(targets=[target_subscript], value=value_expr)],
-        orelse=[],
+def generate_input_dict(
+    input_type: GraphQLInputObjectType, registry: ClassRegistry
+) -> ast.expr:
+    """The dict of an input spread into one parameter per field, by GraphQL name."""
+    return generate_given_dict(
+        [
+            (key, registry.generate_node_name(key), input_field_is_required(field))
+            for key, field in input_type.fields.items()
+        ],
+        registry,
     )
+
+
+def generate_given_dict(
+    entries: list[tuple[str, str | ast.expr, bool]], registry: ClassRegistry
+) -> ast.expr:
+    """A dict of ``(key, parameter or value, always there)``, without what is ``UNSET``."""
+    values = ast.Dict(
+        keys=[ast.Constant(value=key) for key, _, _ in entries],
+        values=[
+            ast.Name(id=value, ctx=ast.Load()) if isinstance(value, str) else value
+            for _, value, _ in entries
+        ],
+    )
+    if all(always for _, _, always in entries):
+        return values
+    return ast.Call(func=registry.reference_given(), args=[values], keywords=[])
 
 
 def generate_variable_assignments(
@@ -646,88 +646,39 @@ def generate_variable_assignments(
     registry: ClassRegistry,
     client_schema: GraphQLSchema,
 ) -> list[ast.stmt]:
-    """Builds the statements that assemble the ``variables`` dict for an
-    operation, omitting any argument the caller left as ``UNSET``. Combined with
-    ``exclude_unset`` serialization this lets the server apply its own defaults
-    for omitted arguments while still transmitting an explicitly-passed ``None``."""
-    stmts = []
-    stmts.append(
-        ast.AnnAssign(
-            target=ast.Name(id="variables", ctx=ast.Store()),
-            annotation=dict_str_object_annotation(registry),
-            value=ast.Dict(keys=[], values=[]),
-            simple=1,
-        )
-    )
+    """The statement that assembles the ``variables`` dict of an operation.
+
+    What the caller left ``UNSET`` is not in it. With ``exclude_unset`` serialization
+    the server then applies its own default, and an explicit ``None`` is still sent."""
+    entries: list[tuple[str, str | ast.expr, bool]] = []
 
     for v in o.variable_definitions or ():
-        gql_name = v.variable.name.value
-        is_required = isinstance(v.type, NonNullTypeNode) and not v.default_value
-
-        outer_subscript = ast.Subscript(
-            value=ast.Name(id="variables", ctx=ast.Load()),
-            slice=ast.Constant(value=gql_name),
-            ctx=ast.Store(),
-        )
-
-        if gql_name in plugin_config.expand_input_types:
-            # The input is spread into one parameter per field; build the inner
-            # dict, omitting fields the caller did not provide.
+        name = v.variable.name.value
+        if name in plugin_config.expand_input_types:
             input_type = client_schema.type_map[v.type.type.name.value]
+            if not isinstance(input_type, GraphQLInputObjectType):
+                raise GenerationError(
+                    f"expand_input_types: '{name}' is a {input_type.name}, not an input type"
+                )
             if is_oneof_input_type(input_type):
                 registry.warn(
                     f"Input type '{input_type.name}' is a @oneOf input: expanding "
                     "it into separate parameters cannot enforce that exactly one "
                     "of them is provided."
                 )
-            inner_name = f"_{registry.generate_parameter_name(gql_name)}"
-            stmts.append(
-                ast.AnnAssign(
-                    target=ast.Name(id=inner_name, ctx=ast.Store()),
-                    annotation=dict_str_object_annotation(registry),
-                    value=ast.Dict(keys=[], values=[]),
-                    simple=1,
-                )
-            )
-            for value_key, field in input_type.fields.items():
-                field_param = registry.generate_node_name(value_key)
-                field_subscript = ast.Subscript(
-                    value=ast.Name(id=inner_name, ctx=ast.Load()),
-                    slice=ast.Constant(value=value_key),
-                    ctx=ast.Store(),
-                )
-                field_value = ast.Name(id=field_param, ctx=ast.Load())
-                if input_field_is_required(field):
-                    # required field → always present (positional parameter)
-                    stmts.append(
-                        ast.Assign(targets=[field_subscript], value=field_value)
-                    )
-                else:
-                    stmts.append(
-                        _guarded_variable_assign(
-                            field_subscript, field_param, field_value, registry
-                        )
-                    )
-            stmts.append(
-                ast.Assign(
-                    targets=[outer_subscript],
-                    value=ast.Name(id=inner_name, ctx=ast.Load()),
-                )
-            )
+            entries.append((name, generate_input_dict(input_type, registry), True))
         else:
-            param = registry.generate_parameter_name(gql_name)
-            param_value = ast.Name(id=param, ctx=ast.Load())
-            if is_required:
-                # required positional argument → always present
-                stmts.append(ast.Assign(targets=[outer_subscript], value=param_value))
-            else:
-                stmts.append(
-                    _guarded_variable_assign(
-                        outer_subscript, param, param_value, registry
-                    )
-                )
+            required = isinstance(v.type, NonNullTypeNode) and not v.default_value
+            entries.append((name, registry.generate_parameter_name(name), required))
 
-    return stmts
+    return [
+        ast.AnnAssign(
+            target=ast.Name(id="variables", ctx=ast.Store()),
+            annotation=dict_str_object_annotation(registry),
+            value=generate_given_dict(entries, registry),
+            simple=1,
+        )
+    ]
 
 
 def generate_document_arg(
@@ -841,14 +792,13 @@ def get_return_type_string(
     client_schema: GraphQLSchema,
     registry: ClassRegistry,
     collapse: bool = True,
-) -> tuple[str, bool]:
+) -> str:
     o_name = get_operation_class_name(o, registry)
 
     root = get_operation_root_type(client_schema, o)
 
-    if collapse is True:
-        potential_return_field = o.selection_set.selections[0]
-
+    potential_return_field = o.selection_set.selections[0]
+    if collapse is True and isinstance(potential_return_field, FieldNode):
         sub_nodes = non_typename_fields(potential_return_field)
         potential_return_type = get_field_def(
             client_schema, root, potential_return_field
@@ -883,7 +833,7 @@ def get_return_type_string(
         return recurse_outputtype_label(
             potential_return_type.type,
             registry,
-            overwrite_final=f"{o_name}{capitalize_first(potential_return_field.name.value)}",
+            overwrite_final=f"{o_name}{capitalize_first(target_from_node(potential_return_field))}",
         )
 
     else:

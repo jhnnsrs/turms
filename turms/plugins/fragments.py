@@ -15,12 +15,12 @@ from graphql import (
     GraphQLUnionType,
     InlineFragmentNode,
     SelectionSetNode,
-    language,
 )
 from pydantic import Field, model_validator
 from pydantic_settings import SettingsConfigDict
 
 from turms.config import GeneratorConfig, GraphQLTypes
+from turms.documents import generate_document, register_fragment
 from turms.errors import GenerationError
 from turms.plugins.base import Plugin, PluginConfig, rename_deprecated_keys
 from turms.recurse import catch_bases_of_spreads, type_field_node
@@ -37,7 +37,6 @@ from turms.utils import (
     merge_body_sequences,
     non_typename_fields,
     parse_documents,
-    replace_iteratively,
 )
 
 logger = logging.getLogger(__name__)
@@ -201,9 +200,7 @@ def generate_fragment(
         f.name.value, isinstance(type, GraphQLInterfaceType)
     )
 
-    registry.register_fragment_document(
-        f.name.value, language.print_ast(f)
-    )  # TODO: Check if typename is being referenced? so that we can check between the elements of the interface
+    register_fragment(f, registry)
 
     registry.register_fragment_type(f.name.value, type)
 
@@ -387,12 +384,6 @@ def generate_fragment(
 
             additional_bases = get_additional_bases_for_type(i.name, config, registry)
 
-            description_field = (
-                ast.Expr(value=ast.Constant(value=i.description))
-                if i.description
-                else ast.Expr(value=ast.Constant(value="No documentation"))
-            )
-
             ast_base_nodes = [
                 ast.Name(id=x, ctx=ast.Load())
                 for x in implementing_class_base_classes.get(i.name, [])
@@ -416,7 +407,7 @@ def generate_fragment(
                     i.name,
                     merge_body_sequences(
                         [
-                            description_field,
+                            *registry.describe_once(i),
                             generate_typename_field(i.name, registry, config),
                         ],
                         inline_fields,
@@ -491,9 +482,6 @@ def generate_fragment(
                 )
 
         if plugin_config.generate_meta_class:
-            query_document = language.print_ast(f)
-            merged_document = replace_iteratively(query_document, registry)
-
             meta_body = [
                 ast.ClassDef(
                     "Meta",
@@ -501,12 +489,9 @@ def generate_fragment(
                     decorator_list=[],
                     keywords=[],
                     body=[
-                        ast.Expr(
-                            value=ast.Constant(value=f"Meta class for {f.name.value}"),
-                        ),
                         ast.Assign(
                             targets=[ast.Name(id="document", ctx=ast.Store())],
-                            value=ast.Constant(value=merged_document),
+                            value=generate_document(f, registry),
                         ),
                         ast.Assign(
                             targets=[ast.Name(id="name", ctx=ast.Store())],
@@ -746,6 +731,11 @@ class FragmentsPlugin(Plugin):
         sorted_fragments = topological_sort(fragment_dependencies)
 
         ordered_fragments = reorder_definitions(documents, sorted_fragments)
+
+        if self.config.extract_documentation:
+            # An object type is described on its own fragments, before any nested class
+            for fragment in ordered_fragments:
+                registry.mark_described(fragment.type_condition.name.value)
 
         for fragment in ordered_fragments:
             plugin_tree += generate_fragment(

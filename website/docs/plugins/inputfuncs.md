@@ -35,15 +35,9 @@ def user_input(
     tags: Union[Optional[Iterable[str]], UnsetType] = UNSET,
 ) -> UserInput:
     "Creates a UserInput ..."
-    data: Dict[str, Any] = {}
-    data["name"] = name
-    if age is not UNSET:
-        data["age"] = age
-    if address is not UNSET:
-        data["address"] = address
-    if tags is not UNSET:
-        data["tags"] = tags
-    return UserInput(**data)
+    return UserInput.model_validate(
+        _given({"name": name, "age": age, "address": address, "tags": tags})
+    )
 ```
 
 Usage:

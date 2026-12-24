@@ -226,14 +226,7 @@ def recurse_annotation(
 
         base_name = f"{parent}{capitalize_first(target)}"
 
-        if type.description:
-            mother_class_fields.append(
-                ast.Expr(value=ast.Constant(value=type.description))
-            )
-        else:
-            mother_class_fields.append(
-                ast.Expr(value=ast.Constant(value="No documentation"))
-            )
+        mother_class_fields += registry.describe_once(type)
 
         implementing_types = client_schema.get_implementations(type)
 
@@ -377,12 +370,6 @@ def recurse_annotation(
 
             additional_bases = get_additional_bases_for_type(i.name, config, registry)
 
-            description_field = (
-                ast.Expr(value=ast.Constant(value=i.description))
-                if i.description
-                else ast.Expr(value=ast.Constant(value="No documentation"))
-            )
-
             ast_base_nodes = [
                 ast.Name(id=x, ctx=ast.Load())
                 for x in implementing_class_base_classes.get(i.name, [])
@@ -408,7 +395,7 @@ def recurse_annotation(
                     i.name,
                     merge_body_sequences(
                         [
-                            description_field,
+                            *registry.describe_once(i),
                             generate_typename_field(i.name, registry, config),
                         ],
                         inline_fields,
@@ -510,11 +497,7 @@ def recurse_annotation(
         target = target_from_node(node)
         object_class_name = f"{parent}{capitalize_first(target)}"
 
-        if type.description:
-            pick_fields.append(ast.Expr(value=ast.Constant(value=type.description)))
-        else:
-            pick_fields.append(ast.Expr(value=ast.Constant(value="No documentation")))
-
+        pick_fields += registry.describe_once(type)
         pick_fields += [generate_typename_field(type.name, registry, config)]
 
         sub_nodes = non_typename_fields(node)

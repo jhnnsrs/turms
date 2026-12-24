@@ -494,11 +494,12 @@ def parse_documents(
 
     errors: list[GraphQLError] = []
 
-    dsl = ""
-
+    sources: list[str] = []
     for file in x:
-        with open(file) as f:
-            dsl += f.read()
+        with open(file, encoding="utf-8") as f:
+            sources.append(f.read())
+    # A blank line between files: a comment ending one takes nothing of the next
+    dsl = "\n\n".join(sources)
 
     if config.gql_sources:
         literals = extract_gql_literals(config)
@@ -507,7 +508,7 @@ def parse_documents(
             # no gql strings written yet: still generate an (empty) gql function
             return DocumentNode(definitions=())
 
-    if dsl == "":
+    if not dsl.strip():
         raise NoDocumentsFoundError(
             f"Glob {scan_glob} did not find documents. Or only empty documents"
         )
@@ -523,64 +524,6 @@ def parse_documents(
     nodes = auto_add_typename_field_to_all_objects(nodes)
 
     return nodes
-
-
-fragment_searcher = re.compile(r"\.\.\.(?P<fragment>[a-zA-Z]*)")
-
-
-def auto_add_typename_field_to_fragment_str(fragment_str: str) -> str:
-    x = parse(fragment_str)
-    definitions = []
-    for fragment in x.definitions:
-        if isinstance(fragment, FragmentDefinitionNode):
-            selections = list(fragment.selection_set.selections)
-            if not any(
-                isinstance(field, FieldNode) and field.name.value == "__typename"
-                for field in selections
-            ):
-                selections.append(_typename_field())
-                fragment = replace_node(
-                    fragment,
-                    selection_set=replace_node(
-                        fragment.selection_set, selections=tuple(selections)
-                    ),
-                )
-        definitions.append(fragment)
-
-    return print_ast(replace_node(x, definitions=tuple(definitions)))
-
-
-def replace_iteratively(
-    pattern: str,
-    registry: ClassRegistry,
-    taken: list[str] = [],  # noqa: B006 - only read, never mutated
-) -> str:
-    """Replaces the fragments in the pattern with their definitions"""
-    z = set(fragment_searcher.findall(pattern))  # only set is important
-
-    new_fragments = [new_f for new_f in z if new_f not in taken and new_f != ""]
-    new_fragments.sort()
-
-    if not new_fragments:
-        return pattern
-    else:
-        try:
-            level_down_pattern = "\n\n".join(
-                [
-                    auto_add_typename_field_to_fragment_str(
-                        registry.get_fragment_document(key)
-                    )
-                    for key in new_fragments
-                ]
-                + [pattern]
-            )
-            return replace_iteratively(
-                level_down_pattern, registry, taken=new_fragments + taken
-            )
-        except KeyError as e:
-            raise FragmentNotFoundError(
-                f"Could not find in Fragment Map {registry}"
-            ) from e
 
 
 def get_additional_bases_for_type(

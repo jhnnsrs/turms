@@ -1,9 +1,8 @@
 import ast
 import logging
-import re
 from typing import ClassVar
 
-from graphql import GraphQLSchema, NonNullTypeNode, language
+from graphql import GraphQLSchema, NonNullTypeNode
 from graphql.language.ast import (
     FieldNode,
     OperationDefinitionNode,
@@ -13,6 +12,7 @@ from pydantic import Field, model_validator
 from pydantic_settings import SettingsConfigDict
 
 from turms.config import GeneratorConfig
+from turms.documents import generate_document
 from turms.plugins.base import Plugin, PluginConfig
 from turms.recurse import type_field_node
 from turms.registry import ClassRegistry
@@ -29,11 +29,9 @@ from turms.utils import (
     parse_documents,
     parse_value_node,
     recurse_type_annotation,
-    replace_iteratively,
 )
 
 logger = logging.getLogger(__name__)
-fragment_searcher = re.compile(r"\.\.\.(?P<fragment>[a-zA-Z]*)")
 
 
 class OperationsPluginConfig(PluginConfig):
@@ -288,9 +286,6 @@ def generate_operation(
             o.name.value, operation_annotations[0].annotation
         )
 
-    query_document = language.print_ast(o)
-    merged_document = replace_iteratively(query_document, registry)
-
     if plugin_config.create_arguments:
         arguments_body = []
 
@@ -401,24 +396,14 @@ def generate_operation(
                 decorator_list=[],
                 keywords=[],
                 type_params=[],
-                body=merge_body_sequences(
-                    [
-                        ast.Expr(
-                            value=ast.Constant(value=f"Arguments for {o.name.value} "),
-                        )
-                    ],
-                    arguments_body or [ast.Pass()],
-                ),
+                body=arguments_body or [ast.Pass()],
             )
         ]
 
-    meta_body = [
-        ast.Expr(
-            value=ast.Constant(value=f"Meta class for {o.name.value} "),
-        ),
+    meta_body: list[ast.stmt] = [
         ast.Assign(
             targets=[ast.Name(id="document", ctx=ast.Store())],
-            value=ast.Constant(value=merged_document),
+            value=generate_document(o, registry),
         ),
     ]
     if config.domain:

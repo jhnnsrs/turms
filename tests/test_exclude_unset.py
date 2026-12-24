@@ -158,8 +158,8 @@ def test_funcs_build_variables_conditionally(tmp_path: Path) -> None:
     assert "filter: Filter | None | UnsetType=UNSET" in generated
     assert "limit: int | None | UnsetType=UNSET" in generated
 
-    # The variables dict is loosely typed and assembled conditionally.
-    assert "variables: dict[str, builtins.object] = {}" in generated
-    assert "if filter is not UNSET:" in generated
-    assert "variables['filter'] = filter" in generated
-    assert "if limit is not UNSET:" in generated
+    # The variables dict is loosely typed and holds only what was given.
+    assert "variables: dict[str, builtins.object] = _given({" in generated
+    assert "'filter': filter" in generated
+    assert "'limit': limit" in generated
+    assert "if value is not UNSET" in generated

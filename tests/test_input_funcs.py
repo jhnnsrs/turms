@@ -59,17 +59,13 @@ def test_factory_signature_and_body() -> None:
         "def user_input(name: str, age: int | None | UnsetType=UNSET, address: AddressInput | None | UnsetType=UNSET, tags: Iterable[str] | None | UnsetType=UNSET) -> UserInput:"
         in generated
     )
-    # Body builds the buffer conditionally and validates the model out of it. The buffer is
-    # `_data`, not `data`, so an input type with a `data` field cannot shadow the parameter of
-    # that name; and it is `object`-valued, which is why it is validated rather than splatted.
-    assert "_data: dict[str, builtins.object] = {}" in generated
-    assert "_data['name'] = name" in generated
-    assert "if age is not UNSET:" in generated
-    assert "_data['age'] = age" in generated
-    assert "return UserInput.model_validate(_data)" in generated
+    # The model is validated out of what was given: the dict holds plain objects.
+    assert (
+        "return UserInput.model_validate(_given({'name': name, 'age': age," in generated
+    )
     # Nested input factory also generated.
     assert "def address_input(street: str" in generated
-    assert "return AddressInput.model_validate(_data)" in generated
+    assert "return AddressInput.model_validate(" in generated
 
 
 def test_coercible_scalars_change_annotation() -> None:
@@ -203,9 +199,9 @@ def test_union_target_factory_validates_through_pydantic() -> None:
         ],
     )
     code = parse_to_code(generated)
-    assert "TypeAdapter(MachineInput).validate_python(_data)" in code
+    assert "TypeAdapter(MachineInput).validate_python(" in code
     # Member factories validate the same way; both branches go through pydantic.
-    assert "return CpuInput.model_validate(_data)" in code
+    assert "return CpuInput.model_validate(" in code
 
     unit_test_with(
         generated,

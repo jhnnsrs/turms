@@ -68,13 +68,11 @@ extra_kwargs:
 
 Optional parameters of the generated functions default to a generated `UNSET`
 sentinel (`Union[Optional[T], UnsetType] = UNSET`) rather than to the schema
-default value. The function builds the `variables` dict conditionally — only
+default value. The function leaves `UNSET` out of `variables` — only
 arguments the caller actually passed are included:
 
 ```python
-variables: Dict[str, Any] = {}
-if limit is not UNSET:
-    variables["limit"] = limit
+variables: Dict[str, builtins.object] = _given({"limit": limit})
 ```
 
 :::warning The exclude_unset contract

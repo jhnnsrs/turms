@@ -1,0 +1,110 @@
+"""The document a generated class carries, put together from fragment texts."""
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from graphql import GraphQLSchema, build_schema, parse, validate
+
+from turms.config import GeneratorConfig
+from turms.plugins.fragments import FragmentsPlugin
+from turms.plugins.operations import OperationsPlugin
+from turms.run import (
+    build_schema_from_schema_type,
+    generate_module_code,
+    write_modules,
+)
+
+SCHEMA = """
+"A vector"
+type Vec { x: Float y: Float next: Vec }
+type Query { vec: Vec other: Vec }
+"""
+
+
+def _generate(
+    tmp_path: Path, split: bool = False, defer_build: bool = False, **files: str
+) -> dict[str, str]:
+    for name, source in files.items():
+        (tmp_path / f"{name}.graphql").write_text(source)
+    return generate_module_code(
+        GeneratorConfig(
+            documents=str(tmp_path / "*.graphql"), split=split, defer_build=defer_build
+        ),
+        build_schema(SCHEMA),
+        plugins=[FragmentsPlugin(), OperationsPlugin()],
+    )
+
+
+def _run(tmp_path: Path, modules: dict[str, str], script: str) -> str:
+    package = tmp_path / "api"
+    write_modules({**modules, "__init__.py": ""}, str(package))
+    done = subprocess.run(
+        [sys.executable, "-c", f"from api.schema import *\n{script}"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    return done.stdout
+
+
+@pytest.fixture
+def schema() -> GraphQLSchema:
+    return build_schema(SCHEMA)
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_a_document_carries_exactly_the_fragments_it_needs(
+    tmp_path: Path, split: bool, schema: GraphQLSchema
+) -> None:
+    """Also one whose name begins like another's, which used to be mixed up."""
+    modules = _generate(
+        tmp_path,
+        split=split,
+        a="fragment Vec on Vec { y }\nfragment Vec3_b on Vec { x next { ...Deep } }",
+        b="fragment Deep on Vec { x }\nquery Q { vec { ...Vec3_b } }\n"
+        "query R { other { ...Vec } }",
+    )
+    document = _run(tmp_path, modules, "print(Q.Meta.document)")
+    assert not validate(schema, parse(document))
+    assert [line for line in document.splitlines() if " on Vec" in line] == [
+        "fragment Deep on Vec {",
+        "fragment Vec3_b on Vec {",
+    ]
+    code = "".join(modules.values())
+    assert code.count("fragment Deep on Vec") == 1
+    assert code.count("A vector") == 3, "on each fragment, on no nested class"
+
+
+def test_a_comment_ending_a_file_leaves_the_next_one_alone(tmp_path: Path) -> None:
+    modules = _generate(
+        tmp_path, a="fragment V on Vec { x } # done", b="query Q { vec { ...V } }"
+    )
+    assert "class Q(" in modules["schema.py"]
+
+    sdl = tmp_path / "sdl"
+    sdl.mkdir()
+    (sdl / "a.gql").write_text("type Query { a: B } # done")
+    (sdl / "b.gql").write_text("type B { a: Int }")
+    assert build_schema_from_schema_type(str(sdl / "*.gql")).get_type("B")
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_a_deferred_model_builds_on_first_use(tmp_path: Path, split: bool) -> None:
+    modules = _generate(
+        tmp_path,
+        split=split,
+        defer_build=True,
+        a="fragment V on Vec { x next { y } }\nquery Q { vec { ...V } }",
+    )
+    assert "model_rebuild()" not in "".join(modules.values())
+    out = _run(
+        tmp_path,
+        modules,
+        "print(Q.__pydantic_complete__)\n"
+        "print(Q.model_validate({'vec': {'x': 1, 'next': None}}).vec.x)\n"
+        "print(Q.__pydantic_complete__, Q.Arguments.model_config['defer_build'])",
+    )
+    assert out.split() == ["False", "1.0", "True", "True"]
