@@ -1,6 +1,198 @@
 # CHANGELOG
 
 
+## v3.4.0 (2026-12-24)
+
+### Bug Fixes
+
+- A client that restates a generated attribute can be generated again
+  ([`28a8ed9`](https://github.com/jhnnsrs/turms/commit/28a8ed969e59f53082b1b9a32eef84e0699d42c4))
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+- A client that wraps a generated method can be generated again
+  ([`cef64cb`](https://github.com/jhnnsrs/turms/commit/cef64cb283ee560ecd3c80221db93e8c3adb697f))
+
+A method that calls the generated one through `super()` hides it on purpose, so its name is not
+  reserved. One that only happens to be called the same still is.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+- A nullable union stays nullable with one selection
+  ([`7816148`](https://github.com/jhnnsrs/turms/commit/78161480c1a38b9190d165621b0f7ace59c32bea))
+
+A nullable field of a union lost its `| None` when only one fragment was spread on it, so the
+  server's null failed validation. A union nothing is selected of is now named instead of ending in
+  an IndexError, and a fragment on a union can spread a fragment on one of its members or on an
+  interface, under the name its class has.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+- Let a name of the schema be any name GraphQL allows
+  ([`02f2465`](https://github.com/jhnnsrs/turms/commit/02f2465d33e87d49b6eb5d7434ae999998fca8ab))
+
+A field, variable, enum member, type or operation that hides what its class or module needs, or
+  another one after styling, gets a different python name and keeps its GraphQL name as the alias:
+  _id, int, model_config, None, fooBar beside foo_bar. Input fields with an underscore in front were
+  dropped without a word. Object, list and null defaults of variables no longer stop the functions
+  plugin.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+- Read all that a valid document selects
+  ([`c016348`](https://github.com/jhnnsrs/turms/commit/c016348f6e4e94a4683fb14ca04de19f43e5d0e3))
+
+What is selected of one field in several places is merged, as GraphQL answers it. Inline fragments
+  may be nested, have no type, or name an interface or a union, and any fragment may be spread where
+  its type overlaps, also on the root. An aliased __typename is a field, a union has a class for the
+  members nothing is selected of, and two nested classes no longer share a name.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+- The catch-all keeps what a spread fragment asks of the interface
+  ([`1d25a49`](https://github.com/jhnnsrs/turms/commit/1d25a49cbe822a661b93c51ff1590918a21b4b9e))
+
+A member of an interface the schema did not know yet is read into the catch-all class. That class
+  had only the fields selected directly, not those of a fragment spread on the interface, so they
+  were dropped without a word.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+- The Meta of a fragment is one of the fragment it spreads
+  ([`5f2b71a`](https://github.com/jhnnsrs/turms/commit/5f2b71ac57a3b58079dced7de5cf2b65c374eaf4))
+
+A nested class of the same name overrides the inherited one, which a type checker only accepts of a
+  subclass.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+### Features
+
+- A shorthand for a member of an input union
+  ([`93a8dad`](https://github.com/jhnnsrs/turms/commit/93a8dad9d417b6632a8115a6f79485041e5a2b86))
+
+`union_coercions` names the function that turns it into one. The tag chooses the member, so a
+  validator of the member's own never saw a plain value.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+- Build models on their first use by default (defer_build)
+  ([`1bd3992`](https://github.com/jhnnsrs/turms/commit/1bd39928304c510a91da793b41ae223e20fb34cf))
+
+mikro imports in 0.83 instead of 1.55 s, elektro, fluss and kraph 21 to 24% faster. Classes with a
+  base other than BaseModel are rebuilt at import as before.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+- Clients made of groups of operations
+  ([`6d9f154`](https://github.com/jhnnsrs/turms/commit/6d9f154441abae07da8f26ae4b8bd127927983fb))
+
+`group_by` on the client plugin takes an operation collector and makes one mixin per group of
+  operations, e.g. per scope a root field needs. `client_class` is all of them, with the methods it
+  had, and `clients` lists further ones by the values they hold, so an app can use a client that
+  only reads and asks for no more. Class fields such as `__scopes__` are stamped on each class over
+  its own operations.
+
+A client class named like another generated class is now refused; the last one won.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+- Serve any schema the spec allows from the strawberry plugin
+  ([`1e4e2b8`](https://github.com/jhnnsrs/turms/commit/1e4e2b8854d2c2991fcdb9248ed823e1a435c158))
+
+Names, defaults and directives of the schema no longer break the generated code. The new option
+  `exact` keeps names, `ID`, unions and descriptions as they are written.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+- Smaller generated code, and models built on first use
+  ([`d49a539`](https://github.com/jhnnsrs/turms/commit/d49a539f4f6e4bd07a004012b4b1ac1a48d5043c))
+
+Each fragment's text is written once and documents are joined from them, functions and input
+  factories drop UNSET in one shared helper instead of an `if` per argument, and a type's
+  description is no longer repeated on every class generated for it. Over ten clients the code is 13
+  to 46% smaller (mikro 3744 -> 2794 KB), with the same names, signatures, documents and payloads.
+
+`defer_build: true` builds a model on its first use instead of at import: importing mikro takes 1.4
+  s instead of 2.2 s. It is off by default. With `split`, the fragment texts go to a module of their
+  own, `schema_documents.py`.
+
+Fixes on the way: - a fragment whose name starts with another's (`Vec`, `Vec3`) got the wrong text
+  or failed generation - a file ending in a comment without a line break swallowed the next file's
+  first line - a list of schemas with headers on one of them failed - the return type of an aliased
+  field was named wrongly in the documentation
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+- Split code by what uses it, and load it on demand
+  ([`5c87bfb`](https://github.com/jhnnsrs/turms/commit/5c87bfbafbe70dd33048cc40b1c1794f11c3422e))
+
+`split` writes a class with the one operation or fragment that uses it, and gives what several use a
+  module of its own, in a package beside the generated file. Classes that need each other share a
+  module, so no imports go in a circle. A class generated twice word for word is written once.
+
+`lazy` has the generated file load each of those modules when something of it is first used. Type
+  checkers read plain imports.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+- Split the generated code into several modules
+  ([`8ea4558`](https://github.com/jhnnsrs/turms/commit/8ea4558080235099a395bc864010b046b6583983))
+
+Pyright follows a module only up to a size, and a class body counts towards it. Past that it says
+  nothing and takes every enum imported from the module for a plain string. turms now warns when the
+  generated code is that large, and `split: true` writes enums, inputs, fragments and operations
+  each to a module of their own, which the generated file imports and exports.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+### Performance Improvements
+
+- Generate five times faster
+  ([`8cc91b6`](https://github.com/jhnnsrs/turms/commit/8cc91b6f97344c8b0604bd908bbe54ab77fbdeed))
+
+Documents are parsed and checked once per schema instead of once per plugin, a documentation comment
+  is found by the line of its token, and garbage collection waits until a run is over. A blank line
+  now ends the comment above an operation with every version of graphql-core, not only with 3.3.2.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+### Refactoring
+
+- Annotations are built in one place each
+  ([`069c88b`](https://github.com/jhnnsrs/turms/commit/069c88b18c03f6731b58a7235d751be4d469f737))
+
+A required list a function returns keeps its list: its type was unwrapped twice.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+- One function for each kind of GraphQL type
+  ([`fd42cde`](https://github.com/jhnnsrs/turms/commit/fd42cde09e87b728192c31288d1955d2087b2418))
+
+What is selected of an interface was sorted out twice, an input class was built by two copies of the
+  same code and a call by four. The annotations, classes and fields are now put together by
+  turms.nodes, and what a selection needs travels as a Scope.
+
+The generated code is the same, but for a needless `pass` before a model_config.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+- Write modern annotations directly, and one function per strawberry class
+  ([`4e56b70`](https://github.com/jhnnsrs/turms/commit/4e56b7039ed66137cb11545b0f0161614e71c5c2))
+
+The pass that rewrote every annotation afterwards is gone, and the strawberry plugin builds its
+  annotations, fields and decorators with the same helpers.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+### Testing
+
+- A generated query derives from the deferred base
+  ([`e5566a0`](https://github.com/jhnnsrs/turms/commit/e5566a0b16bc4f5e3ce39552ba38d4bf8f7f6a4f))
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+
 ## v3.3.0 (2026-12-22)
 
 ### Features
