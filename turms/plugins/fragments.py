@@ -435,6 +435,7 @@ def generate_fragment(
             fields.append(ast.Expr(value=ast.Constant(value="No documentation")))
 
         fields += [generate_typename_field(type.name, registry, config)]
+        meta_bases: list[ast.expr] = []
 
         for field in f.selection_set.selections:
             if isinstance(field, FragmentDefinitionNode):  # pragma: no cover
@@ -457,12 +458,23 @@ def generate_fragment(
                             f"Could not find implementation for {type.name} in {implementationMap}"
                         )
                 except KeyError:
+                    spread = registry.inherit_fragment(field.name.value)
+                    # needs to be prepended (MRO)
                     additional_bases = [
-                        ast.Name(
-                            id=registry.inherit_fragment(field.name.value),
-                            ctx=ast.Load(),
+                        ast.Name(id=spread, ctx=ast.Load())
+                    ] + additional_bases
+                    if isinstance(
+                        registry.get_fragment_type(field.name.value), GraphQLObjectType
+                    ):
+                        # A nested class overrides the inherited one: it has to be one
+                        meta_bases.insert(
+                            0,
+                            ast.Attribute(
+                                value=ast.Name(id=spread, ctx=ast.Load()),
+                                attr="Meta",
+                                ctx=ast.Load(),
+                            ),
                         )
-                    ] + additional_bases  # needs to be prepended (MRO)
                 continue
 
             if isinstance(field, FieldNode):
@@ -486,7 +498,7 @@ def generate_fragment(
             meta_body = [
                 ast.ClassDef(
                     "Meta",
-                    bases=[],
+                    bases=list({ast.unparse(b): b for b in meta_bases}.values()),
                     decorator_list=[],
                     keywords=[],
                     body=[

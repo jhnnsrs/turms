@@ -108,3 +108,19 @@ def test_a_deferred_model_builds_on_first_use(tmp_path: Path, split: bool) -> No
         "print(Q.__pydantic_complete__, Q.Arguments.model_config['defer_build'])",
     )
     assert out.split() == ["False", "1.0", "True", "True"]
+
+
+def test_the_meta_of_a_fragment_is_one_of_the_fragment_it_spreads(
+    tmp_path: Path,
+) -> None:
+    modules = _generate(
+        tmp_path,
+        a="fragment Point on Vec { x } fragment Full on Vec { ...Point y }"
+        " query Get { vec { ...Full } }",
+    )
+    out = _run(
+        tmp_path,
+        modules,
+        "print(issubclass(Full.Meta, Point.Meta), Full.Meta.name, Point.Meta.name)",
+    )
+    assert out.split() == ["True", "Full", "Point"]
