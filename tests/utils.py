@@ -205,3 +205,8 @@ def unit_test_with_external(
         raise ExecuteError(
             f"Failed with: {s.stderr.decode().strip()} Code: {parsed_code}"
         )
+
+
+def scale_of(value: object) -> object:
+    """A number in place of a scaling, as a ``union_coercions`` function."""
+    return {"kind": "SCALE", "scale": [value]} if isinstance(value, float) else value

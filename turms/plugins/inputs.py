@@ -1,6 +1,7 @@
 import ast
 import re
 import textwrap
+from collections.abc import Collection
 from dataclasses import dataclass
 from keyword import iskeyword
 from typing import ClassVar
@@ -60,6 +61,11 @@ class InputsPluginConfig(PluginConfig):
     coercible_fields: dict[str, PythonType] = {}
     """What a constructor takes for one field beside its type, by ``Input.field`` in
     GraphQL names (see ``typed_init``). A validator of the model does the coercion."""
+    union_coercions: dict[str, PythonType] = {}
+    """What turns a shorthand into a member of a ``@unionElementOf`` union, by the union's
+    name: a function that takes whatever was given and returns it, or the member it stands
+    for. The union's tag chooses the member, so a validator of a member's own comes too
+    late. What the function takes is declared in ``coercible_inputs``."""
 
     @model_validator(mode="after")
     def _coercions_need_a_constructor(self) -> "InputsPluginConfig":
@@ -349,6 +355,17 @@ def generate_typed_init(
             node.args.kwonlyargs = params
             node.args.kw_defaults = defaults
     return init
+
+
+def check_union_coercions(
+    unions: Collection[str], union_coercions: dict[str, PythonType]
+) -> None:
+    """Refuse a ``union_coercions`` entry that names no union, which would never run."""
+    for name in union_coercions:
+        if name not in unions:
+            raise GenerationError(
+                f"union_coercions names '{name}', which no input is a @unionElementOf"
+            )
 
 
 def check_coercible_fields(
@@ -858,6 +875,8 @@ def generate_inputs(
             )
         )
 
+    check_union_coercions(union_input_types, plugin_config.union_coercions)
+
     # Direct oneOf unions reference their member classes at module level (tag
     # dict + Union), so their emission is deferred until after every input
     # class has been generated.
@@ -910,6 +929,18 @@ def generate_inputs(
             registry.register_import("typing.Union")
             registry.register_import("typing.Annotated")
             registry.register_import("pydantic.Field")
+            coercion: list[ast.expr] = []
+            if type.name in plugin_config.union_coercions:
+                function = plugin_config.union_coercions[type.name]
+                registry.register_import(function)
+                registry.register_import("pydantic.BeforeValidator")
+                coercion.append(
+                    ast.Call(
+                        func=ast.Name(id="BeforeValidator", ctx=ast.Load()),
+                        args=[ast.Name(id=function.split(".")[-1], ctx=ast.Load())],
+                        keywords=[],
+                    )
+                )
             union_slice = ast.Tuple(
                 elts=[
                     ast.Name(id=clsname, ctx=ast.Load())
@@ -937,6 +968,7 @@ def generate_inputs(
                             )
                         ],
                     ),
+                    *coercion,
                 ],
                 ctx=ast.Load(),
             )

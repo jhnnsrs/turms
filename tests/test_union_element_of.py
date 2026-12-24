@@ -15,7 +15,7 @@ from graphql import parse
 
 from turms.config import GeneratorConfig
 from turms.errors import GenerationError
-from turms.plugins.inputs import InputsPlugin
+from turms.plugins.inputs import InputsPlugin, InputsPluginConfig
 from turms.plugins.objects import ObjectsPlugin
 from turms.plugins.operations import OperationsPlugin
 from turms.run import build_ast_schema, generate_ast
@@ -79,7 +79,9 @@ mutation CreateTransformation($input: CreateTransformationInput!) {
 """
 
 
-def _generate(tmp_path: Path, sdl: str = schema_sdl) -> list[ast.AST]:
+def _generate(
+    tmp_path: Path, sdl: str = schema_sdl, inputs: InputsPlugin | None = None
+) -> list[ast.AST]:
     doc = tmp_path / "ops.graphql"
     doc.write_text(operation)
 
@@ -90,7 +92,7 @@ def _generate(tmp_path: Path, sdl: str = schema_sdl) -> list[ast.AST]:
         config,
         build_ast_schema(parse(sdl)),
         stylers=[DefaultStyler()],
-        plugins=[InputsPlugin(), ObjectsPlugin(), OperationsPlugin()],
+        plugins=[inputs or InputsPlugin(), ObjectsPlugin(), OperationsPlugin()],
     )
 
 
@@ -130,6 +132,38 @@ def test_members_and_discriminated_union(tmp_path: Path) -> None:
             raise AssertionError('FieldTransformInput must not validate as RelationInput')
         """,
     )
+
+
+def test_a_shorthand_for_a_member(tmp_path: Path) -> None:
+    """It is turned into the member before the tag is looked for, wherever the union stands."""
+    config = InputsPluginConfig(
+        union_coercions={"TransformInput": "tests.utils.scale_of"}
+    )
+    unit_test_with(
+        _generate(tmp_path, inputs=InputsPlugin(config=config)),
+        """
+        made = CreateTransformationInput(transform=2.0)
+        assert made == CreateTransformationInput(transform=ScaleTransformInput(scale=[2.0]))
+        wire = made.dict(by_alias=True, exclude_unset=True)
+        assert wire == {'transform': {'kind': 'SCALE', 'scale': [2.0]}}, wire
+
+        # The other union takes its members only.
+        try:
+            CreateTransformationInput(transform=2.0, relation=2.0)
+        except Exception:
+            pass
+        else:
+            raise AssertionError('RelationInput has no shorthand')
+        """,
+    )
+
+
+def test_a_shorthand_for_no_union_is_refused(tmp_path: Path) -> None:
+    config = InputsPluginConfig(
+        union_coercions={"CreateTransformationInput": "tests.utils.scale_of"}
+    )
+    with pytest.raises(GenerationError, match="no input is a @unionElementOf"):
+        _generate(tmp_path, inputs=InputsPlugin(config=config))
 
 
 def test_discriminator_survives_exclude_unset(tmp_path: Path) -> None:
