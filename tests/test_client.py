@@ -241,6 +241,14 @@ def test_reserved_from_ignores_the_previous_generation_of_the_client(
     assert not {"get_beasts", "create_beast"} & reserved
 
 
+def test_a_generated_attribute_restated_is_not_reserved() -> None:
+    """A client that inherits several has to say which one it means, and stays regenerable."""
+    reserved = names_reserved_by(
+        ["tests.utils_reserved.ClientOfBoth"], {"ReaderApi", "WriterApi"}
+    )
+    assert "limits" in reserved and "scopes" not in reserved
+
+
 @pytest.mark.parametrize("bad", ["Beast Api", "1Api", ""])
 def test_client_class_must_be_an_identifier(bad: str) -> None:
     with pytest.raises(ValidationError, match="identifier"):

@@ -173,7 +173,9 @@ def names_reserved_by(
 
     Attributes a class only has through a base named in ``generated``, or through that
     base's own bases in its module, are skipped: they are the previous output of what is
-    being generated, and must not reserve the names it is about to emit again.
+    being generated, and must not reserve the names it is about to emit again. So is an
+    attribute that is one of theirs restated, as ``__scopes__ = Api.__scopes__`` in a class
+    that has several of them to inherit from.
     """
     names: set[str] = set()
     for path in dotted_paths:
@@ -189,7 +191,11 @@ def names_reserved_by(
         for klass in cls.__mro__:
             if klass in previous:
                 continue
-            names |= set(vars(klass))
+            names |= {
+                name
+                for name, value in vars(klass).items()
+                if not any(vars(base).get(name, names) is value for base in previous)
+            }
         names |= set(getattr(cls, "model_fields", {}) or {})
     return names
 
