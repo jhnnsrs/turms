@@ -1,5 +1,3 @@
-from collections.abc import Iterator
-
 from graphql import (
     FragmentDefinitionNode,
     GraphQLEnumType,
@@ -36,6 +34,7 @@ class ReferenceRegistry:
         self.inputs: set[str] = set()
         self.scalars: set[str] = set()
         self.operations: set[str] = set()
+        self.union_members: dict[str, list[GraphQLInputObjectType]] = {}
 
     def register_fragment(self, type_name: str) -> None:
         self.fragments.add(type_name)
@@ -159,22 +158,21 @@ def recurse_find_references(
         raise Exception("Unknown Type", type(graphql_type), graphql_type)
 
 
-def _union_members(
-    union: str, schema: GraphQLSchema
-) -> Iterator[GraphQLInputObjectType]:
-    """The inputs declared ``@unionElementOf(union: ...)`` this one."""
+def _union_members(schema: GraphQLSchema) -> dict[str, list[GraphQLInputObjectType]]:
+    """By the name of a union, the inputs declared ``@unionElementOf(union: ...)`` it."""
+    members: dict[str, list[GraphQLInputObjectType]] = {}
     for candidate in schema.type_map.values():
         if not isinstance(candidate, GraphQLInputObjectType) or not candidate.ast_node:
             continue
         for directive in candidate.ast_node.directives or ():
-            if directive.name.value == "unionElementOf" and any(
-                argument.name.value == "union"
-                and isinstance(argument.value, StringValueNode)
-                and argument.value.value == union
-                for argument in directive.arguments or ()
-            ):
-                yield candidate
-                break
+            if directive.name.value != "unionElementOf":
+                continue
+            for argument in directive.arguments or ():
+                if argument.name.value == "union" and isinstance(
+                    argument.value, StringValueNode
+                ):
+                    members.setdefault(argument.value.value, []).append(candidate)
+    return members
 
 
 def recurse_type_annotation(
@@ -225,7 +223,7 @@ def recurse_type_annotation(
                 recurse_type_annotation(node, node.type, schema, registry)
 
             # A union's members may reach types the flat input never names.
-            for member in _union_members(graphql_type.name, schema):
+            for member in registry.union_members.get(graphql_type.name, ()):
                 recurse_type_annotation(field, member, schema, registry)
 
     else:
@@ -241,6 +239,7 @@ def create_reference_registry_from_documents(
     operations: dict[str, OperationDefinitionNode] = {}
 
     registry = ReferenceRegistry()
+    registry.union_members = _union_members(schema)
 
     for definition in document.definitions:
         if isinstance(definition, FragmentDefinitionNode):

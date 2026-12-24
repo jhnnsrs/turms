@@ -2,7 +2,9 @@ import ast
 import glob
 import re
 from collections.abc import Sequence
+from functools import lru_cache
 from typing import Any, TypeAlias, TypeVar
+from weakref import WeakKeyDictionary
 
 from graphql import (
     BooleanValueNode,
@@ -39,7 +41,6 @@ from graphql import (
     print_ast,
     validate,
 )
-from graphql.error.graphql_error import GraphQLError
 from graphql.language.ast import DocumentNode, FieldNode, NameNode, Node
 
 from turms.annotations import list_label, optional_label
@@ -165,6 +166,12 @@ def non_typename_fields(
     ]
 
 
+@lru_cache(maxsize=1)
+def _source_lines(body: str) -> list[str]:
+    """The lines of a source, as graphql counts them. Every operation asks for them."""
+    return re.split(r"\r\n|[\n\r]", body)
+
+
 def inspect_operation_for_documentation(
     operation: OperationDefinitionNode,
 ) -> str | None:
@@ -186,15 +193,12 @@ def inspect_operation_for_documentation(
             "Could not find loc for first operation. This should not happen"
         )
 
-    lines = operation.loc.source.body.splitlines()
-    end = operation.loc.source.get_location(first_operation.loc.start).line - 1
-    start = operation.loc.source.get_location(operation.loc.start).line - 1
+    lines = _source_lines(operation.loc.source.body)
+    end = first_operation.loc.start_token.line - 1
+    start = operation.loc.start_token.line - 1
 
-    # Comments *above* the operation are part of its documentation, but `loc.start` lands on
-    # the last comment token rather than on the `query`/`mutation` keyword, so starting there
-    # keeps only the block's final line. Walk back over the contiguous block instead. Any
-    # non-comment line stops the walk -- a blank line, or the previous operation's closing
-    # brace -- so a neighbouring block can never be absorbed into this one.
+    # The comment block right above an operation documents it. Any other line ends the
+    # block, a blank one too, so a neighbour's comment or a heading is never taken.
     while start > 0 and comment_only_regex.match(lines[start - 1]):
         start -= 1
 
@@ -482,17 +486,21 @@ def auto_add_typename_field_to_all_objects(document: DocumentNode) -> DocumentNo
     return replace_node(document, definitions=tuple(definitions))
 
 
+_parsed: WeakKeyDictionary[GraphQLSchema, dict[object, DocumentNode]] = (
+    WeakKeyDictionary()
+)
+"""The documents each schema was asked for: several plugins read the same ones."""
+
+
 def parse_documents(
     client_schema: GraphQLSchema, scan_glob: str | None, config: GeneratorConfig
 ) -> DocumentNode:
-    """ """
+    """The documents of a glob, checked against the schema."""
     if not scan_glob and not config.gql_sources:
         raise GenerationError("Couldnt find documents glob")
 
     x = glob.glob(scan_glob, recursive=True) if scan_glob else []
     x.sort()  # Ensure deterministic order
-
-    errors: list[GraphQLError] = []
 
     sources: list[str] = []
     for file in x:
@@ -513,17 +521,22 @@ def parse_documents(
             f"Glob {scan_glob} did not find documents. Or only empty documents"
         )
 
+    rules = config.get_document_rules()
+    known = _parsed.setdefault(client_schema, {})
+    key = (dsl, tuple(rules))
+    if key in known:
+        return known[key]
+
     nodes = parse(dsl)
 
-    errors = validate(client_schema, nodes, rules=config.get_document_rules())
+    errors = validate(client_schema, nodes, rules=rules)
     if len(errors) > 0:
         raise InvalidDocuments(
             "Invalid Documents \n" + "\n".join(str(e) for e in errors)
         )
 
-    nodes = auto_add_typename_field_to_all_objects(nodes)
-
-    return nodes
+    known[key] = auto_add_typename_field_to_all_objects(nodes)
+    return known[key]
 
 
 def get_additional_bases_for_type(

@@ -656,9 +656,9 @@ class GeneratorConfig(BaseSettings):
                         )
         return v
 
-    def get_document_rules(self) -> list[ASTValidationRule]:
+    def get_document_rules(self) -> list[type[ASTValidationRule]]:
         """Get the schema rules to use for validation"""
-        rules = []
+        rules: list[type[ASTValidationRule]] = []
         for key, rule in specified_rules_map.items():
             if key in self.omitted_document_rules:
                 continue

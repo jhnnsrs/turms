@@ -13,6 +13,7 @@ classes that need each other share one. That leaves no circle of imports, and le
 import ast
 import keyword
 import re
+from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 
 from turms.errors import GenerationError
@@ -66,20 +67,25 @@ def flow_steps(tree: Sequence[ast.AST]) -> int:
     function does not: it is followed on its own.
     """
     steps = 0
-    for node in _flat(tree):
-        inner: Iterator[ast.AST] = _children(node)
+    left: list[object] = [*tree]
+    while left:
+        node = left.pop()
+        if isinstance(node, (list, tuple)):
+            left.extend(node)
+            continue
+        if not isinstance(node, ast.AST) or isinstance(node, (ast.Name, ast.Constant)):
+            continue
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             steps += 1
-            inner = _flat(
-                [*node.decorator_list, *node.args.defaults, *node.args.kw_defaults]
-            )
-        elif isinstance(node, ast.Lambda):
+            left += node.decorator_list, node.args.defaults, node.args.kw_defaults
+            continue
+        if isinstance(node, ast.Lambda):
             continue
         elif isinstance(node, ast.AnnAssign):
             steps += 2 if node.value is not None else 1
         elif isinstance(node, (ast.ClassDef, ast.Assign, ast.Call, ast.alias)):
             steps += 1
-        steps += flow_steps(list(inner))
+        left.extend(getattr(node, field, None) for field in node._fields)
     return steps
 
 
@@ -100,37 +106,52 @@ def _defined(node: ast.AST) -> set[str]:
     return set()
 
 
-def _used(node: ast.AST, in_type: bool = False) -> set[str]:
+def _used(node: ast.AST) -> set[str]:
     """The names a statement reads, also those a quoted annotation names."""
+    names: set[str] = set()
+    _add_used(node, False, names)
+    return names
+
+
+def _add_used(node: ast.AST, in_type: bool, names: set[str]) -> None:
     if isinstance(node, ast.Name):
-        return {node.id}
+        names.add(node.id)
+        return
     if isinstance(node, ast.Constant):
         if in_type and isinstance(node.value, str):
             try:
-                return _used(ast.parse(node.value, mode="eval").body, True)
+                quoted = ast.parse(node.value, mode="eval").body
             except SyntaxError:
-                return set()  # the key of a lookup, not a type
-        return set()
+                return  # the key of a lookup, not a type
+            _add_used(quoted, True, names)
+        return
     if isinstance(node, ast.Subscript):
-        of = ast.unparse(node.value).split(".")[-1]
-        names = _used(node.value, in_type)
-        if of == "Literal":
-            return names  # its strings are values
-        if of == "Annotated" and isinstance(node.slice, ast.Tuple):
+        of = node.value
+        generic = of.id if isinstance(of, ast.Name) else getattr(of, "attr", None)
+        _add_used(of, in_type, names)
+        if generic == "Literal":
+            return  # its strings are values
+        if generic == "Annotated" and isinstance(node.slice, ast.Tuple):
             first, *notes = node.slice.elts
-            return names.union(_used(first, True), *(_used(note) for note in notes))
-        return names | _used(node.slice, True)
+            _add_used(first, True, names)
+            for note in notes:
+                _add_used(note, False, names)
+            return
+        _add_used(node.slice, True, names)
+        return
     if isinstance(node, ast.Call):
         in_type = False
 
-    names: set[str] = set()
-    for field, value in ast.iter_fields(node):
+    for field in node._fields:
         if field in ("target", "targets"):
             continue  # what it assigns, such as an enum's member, it does not read
-        typed = field in ("annotation", "returns") or in_type
-        for child in _flat(value):
-            names |= _used(child, typed)
-    return names
+        value = getattr(node, field, None)
+        typed = in_type or field in ("annotation", "returns")
+        if isinstance(value, ast.AST):
+            _add_used(value, typed, names)
+        elif isinstance(value, list):
+            for child in _flat(value):
+                _add_used(child, typed, names)
 
 
 def _used_on_import(node: ast.AST) -> set[str]:
@@ -201,10 +222,12 @@ def _circles(needs: Mapping[str, set[str]]) -> list[list[str]]:
 
 def _without_repeats(statements: Iterable[ast.stmt]) -> list[ast.stmt]:
     """The statements without the classes written a second time, word for word."""
+    statements = list(statements)
+    times = Counter(n.name for n in statements if isinstance(n, ast.ClassDef))
     seen: set[str] = set()
     kept: list[ast.stmt] = []
     for node in statements:
-        if isinstance(node, ast.ClassDef):
+        if isinstance(node, ast.ClassDef) and times[node.name] > 1:
             source = ast.dump(node)
             if source in seen:
                 continue

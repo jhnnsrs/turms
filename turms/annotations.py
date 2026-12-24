@@ -15,6 +15,7 @@ generated code, so there is nothing to switch on for them.
 """
 
 import ast
+from collections.abc import Iterator
 
 from turms.config import GeneratorConfig
 from turms.registry import ClassRegistry
@@ -149,21 +150,31 @@ def _eligible_names(registry: ClassRegistry, config: GeneratorConfig) -> set[str
     return (candidates & from_typing) - shadowed
 
 
-def _walk(node: object) -> list[ast.AST]:
-    """``ast.walk`` that also descends into nested lists (see ``_visit_sequence``)."""
-    nodes: list[ast.AST] = []
-    if isinstance(node, list):
-        for item in node:
-            nodes.extend(_walk(item))
-    elif isinstance(node, ast.AST):
-        nodes.append(node)
-        for _, value in ast.iter_fields(node):
-            nodes.extend(_walk(value))
-    return nodes
-
-
 def _used_names(tree: list[ast.AST]) -> set[str]:
-    return {node.id for node in _walk(tree) if isinstance(node, ast.Name)}
+    """The names in a tree, also in the lists plugins occasionally nest in it."""
+    names: set[str] = set()
+    left: list[object] = [tree]
+    while left:
+        node = left.pop()
+        if isinstance(node, list):
+            left.extend(node)
+        elif isinstance(node, ast.Name):
+            names.add(node.id)
+        elif isinstance(node, ast.AST):
+            left.extend(getattr(node, field, None) for field in node._fields)
+    return names
+
+
+def _functions(tree: object) -> Iterator[ast.FunctionDef]:
+    """The functions of a module and of its classes."""
+    if isinstance(tree, list):
+        for node in tree:
+            yield from _functions(node)
+    elif isinstance(tree, ast.FunctionDef):
+        yield tree
+    elif isinstance(tree, (ast.ClassDef, ast.If)):
+        yield from _functions(tree.body)
+        yield from _functions(getattr(tree, "orelse", []))
 
 
 def modernize_annotations(
@@ -219,8 +230,8 @@ def quote_signatures(tree: list[ast.AST]) -> list[ast.AST]:
     Nothing reads them at runtime, where evaluating them costs time and may fail: a
     coercible type can itself be a string, which ``|`` does not take.
     """
-    for node in _walk(tree):
-        if not isinstance(node, ast.FunctionDef) or not any(
+    for node in _functions(tree):
+        if not any(
             isinstance(d, ast.Name) and d.id == "_signature_only"
             for d in node.decorator_list
         ):

@@ -115,3 +115,14 @@ def test_documentation_above_an_operation_keeps_the_whole_block() -> None:
     # The in-body form still works, and an operation with no comment still gets nothing.
     assert docs["createBeast"] == " Testing the documentatoin ability"
     assert docs["createBeastss"] is None
+
+
+def test_a_blank_line_ends_the_documentation_above_an_operation() -> None:
+    """graphql-core counted lines differently by version, which moved this rule."""
+    document = parse("# heading\n\nquery A {\n  a\n}\n# doc\nquery B {\n  b\n}\n")
+
+    assert [
+        inspect_operation_for_documentation(definition)
+        for definition in document.definitions
+        if isinstance(definition, OperationDefinitionNode)
+    ] == [None, " doc"]

@@ -1,8 +1,10 @@
 import ast
+import gc
 import glob
 import json
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from typing import Any, TextIO, cast
 
 import yaml
@@ -18,6 +20,7 @@ from rich import get_console
 
 from turms.annotations import modernize_annotations, quote_signatures
 from turms.config import (
+    ConfigProxy,
     GeneratorConfig,
     GraphQLConfigMultiple,
     GraphQLConfigSingle,
@@ -532,6 +535,19 @@ def generate(
     return modules[project.extensions.turms.generated_name], schema
 
 
+@contextmanager
+def _collection_paused() -> Iterator[None]:
+    """Without garbage collection: a run keeps what it builds, so scanning it is lost time."""
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if enabled:
+            gc.enable()
+
+
+@_collection_paused()
 def generate_modules(
     project: GraphQLProject, log: LogFunction | None = None
 ) -> tuple[dict[str, str], GraphQLSchema]:
@@ -563,42 +579,19 @@ def generate_modules(
     )
 
     gen_config.documents = gen_config.documents or project.documents
-    verbose = gen_config.verbose
 
-    plugins = []
-    stylers = []
-    parsers = []
-    processors = []
+    def load(kind: str, configs: Sequence[ConfigProxy]) -> list[Any]:
+        loaded = []
+        for entry in configs:
+            loaded.append(instantiate(entry.type, config=entry.model_dump(), log=log))
+            if gen_config.verbose:
+                get_console().print(f"Using {kind} {loaded[-1]}")
+        return loaded
 
-    for parser_config in gen_config.parsers:
-        styler = instantiate(
-            parser_config.type, config=parser_config.model_dump(), log=log
-        )
-        if verbose:
-            get_console().print(f"Using Parser {styler}")
-        parsers.append(styler)
-
-    for plugins_config in gen_config.plugins:
-        styler = instantiate(
-            plugins_config.type, config=plugins_config.model_dump(), log=log
-        )
-        if verbose:
-            get_console().print(f"Using Plugin {styler}")
-        plugins.append(styler)
-
-    for styler_config in gen_config.stylers:
-        styler = instantiate(
-            styler_config.type, config=styler_config.model_dump(), log=log
-        )
-        if verbose:
-            get_console().print(f"Using Styler {styler}")
-        stylers.append(styler)
-
-    for proc_config in gen_config.processors:
-        styler = instantiate(proc_config.type, config=proc_config.model_dump(), log=log)
-        if verbose:
-            get_console().print(f"Using Processor {styler}")
-        processors.append(styler)
+    parsers = load("Parser", gen_config.parsers)
+    plugins = load("Plugin", gen_config.plugins)
+    stylers = load("Styler", gen_config.stylers)
+    processors = load("Processor", gen_config.processors)
 
     code = generate_module_code(
         gen_config,
@@ -613,9 +606,22 @@ def generate_modules(
     return code, schema
 
 
+def _number_lines(statements: Sequence[ast.AST]) -> None:
+    """Give each statement the line ``ast.unparse`` asks for; expressions need none."""
+    for node in statements:
+        if isinstance(node, (list, tuple)):
+            _number_lines(node)
+        elif isinstance(node, ast.stmt):
+            if not hasattr(node, "lineno"):
+                node.lineno = 1
+            for field in ("body", "orelse", "finalbody"):
+                _number_lines(getattr(node, field, ()))
+
+
 def parse_asts_to_string(generated_ast: Sequence[ast.AST]) -> str:
+    _number_lines(generated_ast)
     module = ast.Module(body=cast(list[ast.stmt], generated_ast), type_ignores=[])
-    return ast.unparse(ast.fix_missing_locations(module))
+    return ast.unparse(module)
 
 
 def defer_models(tree: Sequence[ast.AST], registry: ClassRegistry) -> None:
