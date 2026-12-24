@@ -40,6 +40,7 @@ from turms import nodes
 from turms.config import GeneratorConfig, PythonType
 from turms.errors import GenerationError
 from turms.gql import gql_operation_names
+from turms.names import distinct_names
 from turms.plugins.base import Plugin, PluginConfig
 from turms.registry import ClassRegistry
 from turms.schema_lookup import (
@@ -280,13 +281,48 @@ def generate_input_description(type: GraphQLInputType) -> str:
     return type.name
 
 
+def _field_parameters(
+    input_type: GraphQLInputObjectType, registry: ClassRegistry
+) -> dict[str, str]:
+    """By field, the parameter of a function that takes an input type apart."""
+    uses = {registry.inputtype_class_map.get(input_type.name, ""), "_given"}
+    return distinct_names(
+        ((key, registry.generate_node_name(key)) for key in input_type.fields),
+        taken=uses | {"TypeAdapter", "UNSET"},
+    )
+
+
+def _variable_parameters(
+    o: OperationDefinitionNode,
+    definition: OperationExtras,
+    plugin_config: OperationFuncsConfig,
+    registry: ClassRegistry,
+) -> dict[str, str]:
+    """By variable, the parameter of the function of an operation."""
+    extra = (
+        *get_extra_args_for_onode(definition, plugin_config),
+        *get_extra_kwargs_for_onode(definition, plugin_config),
+    )
+    names = [v.variable.name.value for v in o.variable_definitions or ()]
+    return distinct_names(
+        ((name, registry.generate_parameter_name(name)) for name in names),
+        taken={
+            *(arg.key for arg in extra),
+            get_operation_class_name(o, registry),
+            getattr(definition, "use", "").rpartition(".")[2],
+            *("_given", "UNSET"),
+        },
+    )
+
+
 def generate_input_type_descriptions(
     input_type: GraphQLInputObjectType, registry: ClassRegistry
 ) -> str:
     description = ""
+    names = _field_parameters(input_type, registry)
 
     for value_key, value in input_type.fields.items():
-        description += f"    {registry.generate_parameter_name(value_key)}: {value.description or generate_input_description(value.type)}\n"
+        description += f"    {names[value_key]}: {value.description or generate_input_description(value.type)}\n"
 
     return description
 
@@ -374,9 +410,10 @@ def generate_input_type_params(
     pos_args = []
     kw_args = []
     kw_values = []
+    names = _field_parameters(input_type, registry)
 
     for value_key, value in input_type.fields.items():
-        field_name = registry.generate_node_name(value_key)
+        field_name = names[value_key]
 
         if input_field_is_required(value):
             pos_args.append(
@@ -421,6 +458,9 @@ def generate_parameters(
     pos_args = []
     kw_args = []
     kw_values = []
+    names = _variable_parameters(
+        operation_definition, definition, plugin_config, registry
+    )
 
     extra_args = get_extra_args_for_onode(definition, plugin_config)
 
@@ -462,7 +502,7 @@ def generate_parameters(
     for v in non_expandable_args:
         pos_args.append(
             ast.arg(
-                arg=registry.generate_parameter_name(v.variable.name.value),
+                arg=names[v.variable.name.value],
                 annotation=generate_variable_annotation(
                     v.type, registry, plugin_config
                 ),
@@ -476,7 +516,7 @@ def generate_parameters(
         # is part of the parameter's type: Union[<type>, UnsetType].
         kw_args.append(
             ast.arg(
-                arg=registry.generate_parameter_name(v.variable.name.value),
+                arg=names[v.variable.name.value],
                 annotation=unset_union_annotation(
                     generate_variable_annotation(v.type, registry, plugin_config),
                     registry,
@@ -515,9 +555,10 @@ def generate_input_dict(
     input_type: GraphQLInputObjectType, registry: ClassRegistry
 ) -> ast.expr:
     """The dict of an input spread into one parameter per field, by GraphQL name."""
+    names = _field_parameters(input_type, registry)
     return generate_given_dict(
         [
-            (key, registry.generate_node_name(key), input_field_is_required(field))
+            (key, names[key], input_field_is_required(field))
             for key, field in input_type.fields.items()
         ],
         registry,
@@ -541,6 +582,7 @@ def generate_given_dict(
 
 
 def generate_variable_assignments(
+    definition: OperationExtras,
     o: OperationDefinitionNode,
     plugin_config: OperationFuncsConfig,
     registry: ClassRegistry,
@@ -551,6 +593,7 @@ def generate_variable_assignments(
     What the caller left ``UNSET`` is not in it. With ``exclude_unset`` serialization
     the server then applies its own default, and an explicit ``None`` is still sent."""
     entries: list[tuple[str, str | ast.expr, bool]] = []
+    names = _variable_parameters(o, definition, plugin_config, registry)
 
     for v in o.variable_definitions or ():
         name = v.variable.name.value
@@ -569,7 +612,7 @@ def generate_variable_assignments(
             entries.append((name, generate_input_dict(input_type, registry), True))
         else:
             required = isinstance(v.type, NonNullTypeNode) and not v.default_value
-            entries.append((name, registry.generate_parameter_name(name), required))
+            entries.append((name, names[name], required))
 
     return [
         ast.AnnAssign(
@@ -817,6 +860,7 @@ def generate_query_doc(
         description = header + operation_documentation
 
     description += "\n\nArgs:\n"
+    names = _variable_parameters(o, definition, plugin_config, registry)
 
     extra_args = get_extra_args_for_onode(definition, plugin_config)
 
@@ -837,13 +881,13 @@ def generate_query_doc(
             )
 
             if isinstance(v.type, NonNullTypeNode) and not v.default_value:
-                description += f"    {registry.generate_parameter_name(v.variable.name.value)} ({recurse_type_label(v.type, registry)}): {field_description}\n"
+                description += f"    {names[v.variable.name.value]} ({recurse_type_label(v.type, registry)}): {field_description}\n"
 
     for v in o.variable_definitions or ():
         field_description = description_map.get(v.variable.name.value, "No description")
 
         if not isinstance(v.type, NonNullTypeNode) or v.default_value:
-            description += f"    {registry.generate_parameter_name(v.variable.name.value)} ({recurse_type_label(v.type, registry)}, optional): {field_description}. {'' if not v.default_value else 'Defaults to ' + _literal(v.default_value)}\n"
+            description += f"    {names[v.variable.name.value]} ({recurse_type_label(v.type, registry)}, optional): {field_description}. {'' if not v.default_value else 'Defaults to ' + _literal(v.default_value)}\n"
 
     extra_kwargs = get_extra_kwargs_for_onode(definition, plugin_config)
     for kwarg in extra_kwargs:
@@ -857,11 +901,13 @@ def generate_query_doc(
     return ast.Expr(value=ast.Constant(value=description))
 
 
-def _only_field(o: OperationDefinitionNode, registry: ClassRegistry) -> str:
+def collapsed_field(o: OperationDefinitionNode, registry: ClassRegistry) -> str:
     """The attribute the result of a collapsed operation is read from."""
     selection = o.selection_set.selections[0]
     assert isinstance(selection, FieldNode), "An operation selects fields"
-    return registry.generate_node_name(target_from_node(selection))
+    return registry.answer_name(
+        get_operation_class_name(o, registry), target_from_node(selection)
+    )
 
 
 def generate_call(
@@ -877,7 +923,9 @@ def generate_call(
     def result(value: ast.expr) -> ast.expr:
         if not collapse:
             return value
-        return ast.Attribute(value=value, attr=_only_field(o, registry), ctx=ast.Load())
+        return ast.Attribute(
+            value=value, attr=collapsed_field(o, registry), ctx=ast.Load()
+        )
 
     call = nodes.call(
         definition.use,
@@ -925,7 +973,9 @@ def generate_operation_func(
         generate_query_doc(
             definition, o, client_schema, config, plugin_config, registry, collapse
         ),
-        *generate_variable_assignments(o, plugin_config, registry, client_schema),
+        *generate_variable_assignments(
+            definition, o, plugin_config, registry, client_schema
+        ),
         generate_call(definition, o, plugin_config, registry, collapse),
     ]
     if definition.type == OperationType.SUBSCRIPTION:
@@ -938,8 +988,10 @@ def generate_operation_func(
     )
     if definition.is_async:
         name = generate_async_func_name(o, plugin_config, config, registry)
+        name = registry.name_function(name, get_operation_class_name(o, registry))
         return [ast.AsyncFunctionDef(name, args, body, [], returns, type_params=[])]
     name = generate_sync_func_name(o, plugin_config, config, registry)
+    name = registry.name_function(name, get_operation_class_name(o, registry))
     return [ast.FunctionDef(name, args, body, [], returns, type_params=[])]
 
 

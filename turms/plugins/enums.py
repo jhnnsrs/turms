@@ -9,8 +9,10 @@ from graphql.type.definition import (
 from pydantic import Field
 from pydantic_settings import SettingsConfigDict
 
+from turms import nodes
 from turms.config import GeneratorConfig
 from turms.errors import GenerationError
+from turms.names import member_name
 from turms.plugins.base import Plugin, PluginConfig
 from turms.referencer import create_reference_registry_from_documents
 from turms.registry import ClassRegistry
@@ -81,7 +83,7 @@ def generate_enums(
                 servalue = value.value.value
 
             assign = ast.Assign(
-                targets=[ast.Name(id=str(value_key), ctx=ast.Store())],
+                targets=[ast.Name(id=member_name(value_key), ctx=ast.Store())],
                 value=ast.Constant(value=servalue),
             )
 
@@ -106,13 +108,14 @@ def generate_enums(
         # StrEnum semantics on every supported python version, and matters
         # because a value that reaches a log line, an f-string or a dict key
         # should read as the wire value the enum stands for.
+        if "str" in type.values:
+            registry.register_import("builtins")
         fields.append(
             ast.Assign(
                 targets=[ast.Name(id="__str__", ctx=ast.Store())],
-                value=ast.Attribute(
-                    value=ast.Name(id="str", ctx=ast.Load()),
-                    attr="__str__",
-                    ctx=ast.Load(),
+                value=nodes.parsed(
+                    # A member may have that name
+                    "builtins.str.__str__" if "str" in type.values else "str.__str__"
                 ),
                 lineno=1,
             )

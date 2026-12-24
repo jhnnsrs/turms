@@ -4,7 +4,14 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from graphql import GraphQLSchema, build_schema, parse, validate, validate_schema
+from graphql import (
+    GraphQLSchema,
+    OperationType,
+    build_schema,
+    parse,
+    validate,
+    validate_schema,
+)
 
 from turms.config import GeneratorConfig
 from turms.plugins.base import Plugin
@@ -31,9 +38,9 @@ def valid_schema(sdl: str) -> GraphQLSchema:
 
 def client_plugins() -> list[Plugin]:
     functions = [
-        FunctionDefinition(type="query", use="mocks.query"),
-        FunctionDefinition(type="mutation", use="mocks.query"),
-        FunctionDefinition(type="subscription", use="mocks.subscribe"),
+        FunctionDefinition(type=OperationType.QUERY, use="mocks.query"),
+        FunctionDefinition(type=OperationType.MUTATION, use="mocks.query"),
+        FunctionDefinition(type=OperationType.SUBSCRIPTION, use="mocks.subscribe"),
     ]
     return [
         EnumsPlugin(),

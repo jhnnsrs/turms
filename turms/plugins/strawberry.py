@@ -1,6 +1,6 @@
 import ast
 from collections.abc import Callable, Iterator, Sequence
-from typing import Protocol, TypeAlias, TypeVar, runtime_checkable
+from typing import ClassVar, Protocol, TypeAlias, TypeVar, runtime_checkable
 
 from graphql import (
     BooleanValueNode,
@@ -547,6 +547,7 @@ class StrawberryPlugin(Plugin):
 
     """
 
+    models: ClassVar[bool] = False
     config: StrawberryPluginConfig = Field(default_factory=StrawberryPluginConfig)
 
     def generate_ast(

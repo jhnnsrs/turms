@@ -35,10 +35,12 @@ from turms.helpers import (
     load_introspection_from_glob,
     load_introspection_from_url,
 )
+from turms.names import MODULE_NAMES
 from turms.parsers.base import Parser
 from turms.plugins.base import Plugin
 from turms.processors.base import Processor
 from turms.registry import ClassRegistry
+from turms.settle import settle_class
 from turms.split import (
     BASE_MODULE,
     DOCUMENTS_MODULE,
@@ -688,9 +690,23 @@ def generate_ast(
     # Also before any plugin: every class generated for a type is stamped as it is built.
     registry.seed_class_fields(schema)
 
+    # A plugin that generates no models has other names to keep free
+    if all(getattr(plugin, "models", True) for plugin in plugins):
+        registry.reserve_classes(MODULE_NAMES)
+        registry.reserve_classes(
+            path.rpartition(".")[2]
+            for path in config.scalar_definitions.values()
+            if "." in path
+        )
+
     for plugin in plugins:
         try:
             generated = plugin.generate_ast(schema, config, registry)
+            if getattr(plugin, "models", True):
+                inputs = set(registry.inputtype_class_map.values())
+                for node in generated:
+                    if isinstance(node, ast.ClassDef):
+                        settle_class(node, registry, split=node.name in inputs)
             # duck-typed plugins may not say
             assign_module(generated, getattr(plugin, "module", None))
             global_tree += generated

@@ -255,7 +255,7 @@ def generate_implementations(
     names: dict[str, str] = {}
     for implementation in scope.schema.get_implementations(type).objects:
         on_type = implementation.name
-        names[on_type] = f"{prefix}{on_type}"
+        names[on_type] = registry.new_class(f"{prefix}{on_type}")
         composed = fragments.compose(selections, implementation, shared)
         body = [
             *registry.describe_once(implementation),
@@ -373,6 +373,10 @@ def type_field_node(
     registry = scope.registry
     target = target_from_node(node)
     field_name = registry.generate_node_name(target)
+    if field_name == "typename":
+        field_name += (
+            "_"  # every class has one, that tells the members of a union apart
+        )
 
     # What @skip and @include leave out is missing, whatever the schema says
     type: GraphQLType = definition.type

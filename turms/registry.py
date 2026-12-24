@@ -34,6 +34,7 @@ from turms.errors import (
     NoScalarFound,
     RegistryError,
 )
+from turms.names import free_name
 from turms.selections import Fragments
 from turms.stylers.base import Styler
 
@@ -215,7 +216,14 @@ class ClassRegistry:
         #: and the annotation it ended up as
         self._claimed: dict[str, tuple[FieldNode, GraphQLNamedType]] = {}
         self._annotations: dict[str, ast.expr] = {}
-        self._reserved: set[str] = set()
+
+        #: The class of each kind of thing, by the kind and its name, and all names in use
+        self._class_names: dict[tuple[str, str], str] = {}
+        self._taken: set[str] = set()
+        #: By function, the operation it runs
+        self._functions: dict[str, str] = {}
+        #: By class, the python name of each field, by the name it is answered under
+        self.model_fields: dict[str, dict[str, str]] = {}
 
         # Maps for the interface fragments and union fragments
         self.interfacefragments_impl_map: dict[str, dict[str, str]] = {}
@@ -264,13 +272,13 @@ class ClassRegistry:
                     graphql_type, class_map, style = (
                         GraphQLEnumType,
                         self.enum_class_map,
-                        self.style_enum_class,
+                        "style_enum_name",
                     )
                 else:
                     graphql_type, class_map, style = (
                         GraphQLInputObjectType,
                         self.inputtype_class_map,
-                        self.style_inputtype_class,
+                        "style_input_name",
                     )
 
                 for typename, definition in schema.type_map.items():
@@ -290,8 +298,9 @@ class ClassRegistry:
                             f"{external.module}. A type can only come from one "
                             "external module."
                         )
-                    class_map[typename] = external.names.get(typename) or style(
-                        typename
+                    # Not taken yet: most of them are never imported
+                    class_map[typename] = external.names.get(typename) or free_name(
+                        self._styled(typename, style), ()
                     )
                     self.external_module_map[typename] = external.module
 
@@ -460,6 +469,7 @@ class ClassRegistry:
         """
         module = self.external_module_map.get(typename)
         if module:
+            self._taken.add(classname)
             self.register_import(f"{module}.{classname}")
 
     def register_operation_single(
@@ -470,12 +480,36 @@ class ClassRegistry:
     def get_operation_single_or_none(self, operation_name: str) -> ast.expr | None:
         return self.operation_single_operation_map.get(operation_name)
 
-    def style_inputtype_class(self, typename: str) -> str:
+    def _class_name(self, kind: str, name: str, style: str) -> str:
+        """The class of something in the schema or the documents: always the same, and no
+        other one's."""
+        if (kind, name) not in self._class_names:
+            self._class_names[kind, name] = found = free_name(
+                self._styled(name, style), self._taken
+            )
+            self._taken.add(found)
+        return self._class_names[kind, name]
+
+    def _styled(self, name: str, style: str) -> str:
         for styler in self.stylers:
-            typename = styler.style_input_name(typename)
-        if iskeyword(typename):
-            typename += "_"
-        return typename
+            name = getattr(styler, style)(name)
+        return name
+
+    def reserve_classes(self, names: Iterable[str]) -> None:
+        """Keep these names from the classes that are still to be named."""
+        self._taken.update(names)
+
+    def new_class(self, name: str) -> str:
+        """A name for a class that is made of others, numbered if it is taken."""
+        free, count = name, 1
+        while free in self._taken:
+            count += 1
+            free = f"{name}{count}"
+        self._taken.add(free)
+        return free
+
+    def style_inputtype_class(self, typename: str) -> str:
+        return self._class_name("input", typename, "style_input_name")
 
     def generate_inputtype(self, typename: str) -> str:
         if typename in self.external_module_map:
@@ -498,7 +532,6 @@ class ClassRegistry:
     def reference_inputtype(
         self, typename: str, parent: str, allow_forward: bool = True
     ) -> ast.Name | ast.Constant:
-        classname = self.style_inputtype_class(typename)
         if typename in self.external_module_map:
             # Another project generated it; it is imported, so it is already bound
             # by the time this module's body runs and can never be a forward
@@ -506,6 +539,7 @@ class ClassRegistry:
             classname = self.inputtype_class_map[typename]
             self._reference_external(typename, classname)
             return ast.Name(id=classname, ctx=ast.Load())
+        classname = self.style_inputtype_class(typename)
         if typename not in self.inputtype_class_map or parent == classname:
             if not allow_forward:
                 raise NoInputTypeFound(
@@ -516,11 +550,7 @@ class ClassRegistry:
         return ast.Name(id=self.inputtype_class_map[typename], ctx=ast.Load())
 
     def style_enum_class(self, typename: str) -> str:
-        for styler in self.stylers:
-            typename = styler.style_enum_name(typename)
-        if iskeyword(typename):
-            typename += "_"
-        return typename
+        return self._class_name("enum", typename, "style_enum_name")
 
     def generate_enum(self, typename: str) -> str:
         if typename in self.external_module_map:
@@ -552,12 +582,12 @@ class ClassRegistry:
             self.forward_references.add(parent)
             return ast.Constant(value=typename)
 
-        classname = self.style_enum_class(typename)
         if typename in self.external_module_map:
             # See reference_inputtype: an imported name is never a forward reference.
             classname = self.enum_class_map[typename]
             self._reference_external(typename, classname)
             return ast.Name(id=classname, ctx=ast.Load())
+        classname = self.style_enum_class(typename)
         if typename not in self.enum_class_map or parent == classname:
             if not allow_forward:
                 raise NoEnumFound(
@@ -570,11 +600,7 @@ class ClassRegistry:
         return ast.Name(id=self.enum_class_map[typename], ctx=ast.Load())
 
     def style_objecttype_class(self, typename: str) -> str:
-        for styler in self.stylers:
-            typename = styler.style_object_name(typename)
-        if iskeyword(typename):
-            typename += "_"
-        return typename
+        return self._class_name("type", typename, "style_object_name")
 
     def generate_objecttype(self, typename: str) -> str:
         assert typename not in self.object_class_map, (
@@ -616,11 +642,7 @@ class ClassRegistry:
         return ast.Name(id=classname, ctx=ast.Load())
 
     def style_interface_class(self, typename: str) -> str:
-        for styler in self.stylers:
-            typename = styler.style_object_name(typename)
-        if iskeyword(typename):
-            typename += "_"
-        return typename
+        return self._class_name("type", typename, "style_object_name")
 
     def generate_interface(self, typename: str, with_base: bool = True) -> str:
         assert typename not in self.interface_baseclass_map, (
@@ -650,11 +672,7 @@ class ClassRegistry:
         return ast.Constant(value=classname)
 
     def style_fragment_class(self, typename: str) -> str:
-        for styler in self.stylers:
-            typename = styler.style_fragment_name(typename)
-        if iskeyword(typename):
-            typename += "_"
-        return typename
+        return self._class_name("fragment", typename, "style_fragment_name")
 
     def generate_fragment(self, fragmentname: str, is_interface: bool = False) -> str:
         assert fragmentname not in self.fragment_class_map, (
@@ -671,10 +689,6 @@ class ClassRegistry:
             self._fragments = Fragments(schema)
         return self._fragments
 
-    def reserve_classes(self, names: Iterable[str]) -> None:
-        """Keep these names from the classes that fields answer with."""
-        self._reserved.update(names)
-
     def claim_class(
         self, name: str, node: FieldNode, type: GraphQLNamedType
     ) -> tuple[str, ast.expr | None]:
@@ -682,20 +696,16 @@ class ClassRegistry:
         field that selects the same was given that name before.
 
         ``a { b }`` and ``aB`` both ask for ``AB``: the second is numbered."""
-        taken = self._reserved.union(
-            self.enum_class_map.values(), self.inputtype_class_map.values()
-        )
         free, count = name, 1
-        while True:
-            if free not in taken:
-                before = self._claimed.get(free)
-                if before is None:
-                    self._claimed[free] = (node, type)
-                    return free, None
-                if before[1] is type and _selects(before[0]) == _selects(node):
-                    return free, self._annotations.get(free)
+        while free in self._taken:
+            before = self._claimed.get(free)
+            if before and before[1] is type and _selects(before[0]) == _selects(node):
+                return free, self._annotations.get(free)
             count += 1
             free = f"{name}{count}"
+        self._taken.add(free)
+        self._claimed[free] = (node, type)
+        return free, None
 
     def remember_class(self, name: str, annotation: ast.expr) -> None:
         self._annotations[name] = annotation
@@ -780,12 +790,24 @@ class ClassRegistry:
 
         return node_name
 
+    def answer_name(self, classname: str, key: str) -> str:
+        """The attribute of a class that holds what is answered under ``key``."""
+        fields = self.model_fields.get(classname, {})
+        return fields.get(key) or self.generate_node_name(key)
+
+    def name_function(self, name: str, operation: str) -> str:
+        """A name for the function of an operation that hides nothing the module uses."""
+        used = {imported.rpartition(".")[2] for imported in self._imports} | self._taken
+        while iskeyword(name) or (
+            self._functions.get(name) != operation
+            and (name in self._functions or name in used)
+        ):
+            name += "_"
+        self._functions[name] = operation
+        return name
+
     def style_query_class(self, typename: str) -> str:
-        for styler in self.stylers:
-            typename = styler.style_query_name(typename)
-        if iskeyword(typename):
-            typename += "_"
-        return typename
+        return self._class_name("query", typename, "style_query_name")
 
     def generate_query(self, typename: str) -> str:
         assert typename not in self.query_class_map, (
@@ -796,11 +818,7 @@ class ClassRegistry:
         return classname
 
     def style_mutation_class(self, typename: str) -> str:
-        for styler in self.stylers:
-            typename = styler.style_mutation_name(typename)
-        if iskeyword(typename):
-            typename += "_"
-        return typename
+        return self._class_name("mutation", typename, "style_mutation_name")
 
     def generate_mutation(self, typename: str) -> str:
         assert typename not in self.mutation_class_map, (
@@ -811,11 +829,7 @@ class ClassRegistry:
         return classname
 
     def style_subscription_class(self, typename: str) -> str:
-        for styler in self.stylers:
-            typename = styler.style_subscription_name(typename)
-        if iskeyword(typename):
-            typename += "_"
-        return typename
+        return self._class_name("subscription", typename, "style_subscription_name")
 
     def generate_subscription(self, typename: str) -> str:
         assert typename not in self.subscription_class_map, (

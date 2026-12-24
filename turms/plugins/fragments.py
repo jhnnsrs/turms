@@ -301,7 +301,9 @@ def _union_fragment(
     registry, config = scope.registry, scope.config
     fragments = registry.fragments(scope.schema)
     selections = non_typename_fields(f)
-    members = {member.name: f"{name}{member.name}" for member in type.types}
+    members = {
+        member.name: registry.new_class(f"{name}{member.name}") for member in type.types
+    }
     for member in type.types:
         composed = fragments.compose(selections, member)
         body = [
@@ -398,10 +400,9 @@ class FragmentsPlugin(Plugin):
             for fragment in ordered_fragments:
                 registry.mark_described(fragment.type_condition.name.value)
 
-        registry.reserve_classes(
+        # Before the classes in them are named
+        for fragment in ordered_fragments:
             registry.style_fragment_class(fragment.name.value)
-            for fragment in ordered_fragments
-        )
         for fragment in ordered_fragments:
             plugin_tree += generate_fragment(
                 fragment, client_schema, config, self.config, registry

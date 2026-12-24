@@ -55,6 +55,9 @@ class Plugin(BaseModel):
     model_config = ConfigDict(extra="forbid", arbitrary_types_allowed=True)
     log: LogFunction = Field(default=print_logger)
 
+    models: ClassVar[bool] = True
+    """Whether the classes of this plugin are pydantic models, whose names are settled."""
+
     module: ClassVar[str | None] = None
     """Where this plugin's code is written with ``split``: a module of its own (``enums``),
     ``BY_USE`` for each class with what uses it, None for the module everything is

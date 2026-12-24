@@ -38,6 +38,7 @@ from turms.plugins.base import Plugin
 from turms.plugins.funcs import (
     NO_EXTRAS,
     OperationFuncsConfig,
+    collapsed_field,
     generate_async_func_name,
     generate_document_arg,
     generate_parameters,
@@ -234,13 +235,6 @@ def generate_delegate_call(
     )
 
 
-def collapsed_field(o: OperationDefinitionNode, registry: ClassRegistry) -> str:
-    field = o.selection_set.selections[0]
-    return registry.generate_node_name(
-        field.alias.value if field.alias else field.name.value
-    )
-
-
 def generate_delegation(
     o: OperationDefinitionNode,
     is_async: bool,
@@ -304,7 +298,9 @@ def generate_method(
         generate_query_doc(
             NO_EXTRAS, o, client_schema, config, plugin_config, registry, collapse
         ),
-        *generate_variable_assignments(o, plugin_config, registry, client_schema),
+        *generate_variable_assignments(
+            NO_EXTRAS, o, plugin_config, registry, client_schema
+        ),
         generate_delegation(o, is_async, collapse, plugin_config, registry),
     ]
 
