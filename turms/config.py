@@ -395,6 +395,10 @@ class GeneratorConfig(BaseSettings):
     schema_name: str = "schema.graphql"
     generated_name: str = "schema.py"
     """ The name of the generated file within the output directory"""
+    split: bool = False
+    """Write enums, inputs, fragments and operations each to a module of their own
+    (`schema_enums.py`, ...), which the generated file imports and exports. For large
+    schemas: a type checker stops following a module past a size"""
     documents: str | None = None
     """The documents to parse. Setting this will overwrite the documents in the graphql config"""
     gql_sources: str | None = None

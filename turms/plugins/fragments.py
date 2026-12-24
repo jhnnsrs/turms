@@ -2,7 +2,7 @@ import ast
 import logging
 from collections import defaultdict, deque
 from collections.abc import Sequence
-from typing import Literal
+from typing import ClassVar, Literal
 
 from graphql import (
     DocumentNode,
@@ -719,6 +719,7 @@ class FragmentsPlugin(Plugin):
 
     """
 
+    module: ClassVar[str | None] = "fragments"
     config: FragmentsPluginConfig = Field(default_factory=FragmentsPluginConfig)
 
     def generate_ast(

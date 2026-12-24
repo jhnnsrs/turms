@@ -2,6 +2,7 @@ import ast
 import warnings
 from abc import abstractmethod
 from collections.abc import Sequence
+from typing import ClassVar
 
 from graphql import GraphQLSchema
 from pydantic import BaseModel, ConfigDict, Field
@@ -53,6 +54,10 @@ class Plugin(BaseModel):
 
     model_config = ConfigDict(extra="forbid", arbitrary_types_allowed=True)
     log: LogFunction = Field(default=print_logger)
+
+    module: ClassVar[str | None] = None
+    """The module this plugin's code is written to with ``split`` (``enums`` for
+    ``schema_enums.py``). None is the module everything is imported from."""
 
     @abstractmethod
     def generate_ast(

@@ -1,4 +1,5 @@
 import ast
+from typing import ClassVar
 
 from graphql import (
     GraphQLField,
@@ -435,6 +436,7 @@ class ObjectsPlugin(Plugin):
 
     """
 
+    module: ClassVar[str | None] = "objects"
     config: ObjectsPluginConfig = Field(default_factory=ObjectsPluginConfig)
 
     def generate_ast(

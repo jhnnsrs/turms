@@ -17,11 +17,11 @@ from turms.config import GraphQLProject
 from turms.gql import extract_gql_literals
 from turms.run import (
     build_schema_from_schema_type,
-    generate,
+    generate_modules,
     load_projects_from_configpath,
     load_raw_dsl_from_schema_type,
     scan_folder_for_single_config,
-    write_code_to_file,
+    write_modules,
     write_project,
     write_schema_to_file,
 )
@@ -230,16 +230,12 @@ def generate_projects(
                     project_tree.add(Tree(message, style="yellow"))
 
             try:
-                generated_code, schema = generate(project, log=log)
+                modules, schema = generate_modules(project, log=log)
 
                 project_tree.label = f"{key} ✔️"
                 live.update(panel)
 
-                write_code_to_file(
-                    generated_code,
-                    project.extensions.turms.out_dir,
-                    project.extensions.turms.generated_name,
-                )
+                write_modules(modules, project.extensions.turms.out_dir)
 
                 if project.extensions.turms.dump_schema:
                     write_schema_to_file(
@@ -366,15 +362,9 @@ def watch_projects(
                 tree.style = "blue"
                 live.update(panel)
 
-                generated_code, schema = generate(
-                    project,
-                )
+                modules, schema = generate_modules(project)
 
-                write_code_to_file(
-                    generated_code,
-                    project.extensions.turms.out_dir,
-                    project.extensions.turms.generated_name,
-                )
+                write_modules(modules, project.extensions.turms.out_dir)
                 literals = current
 
                 tree.renderable = "Generation Successfull"

@@ -1,6 +1,7 @@
 import ast
 import logging
 import re
+from typing import ClassVar
 
 from graphql import GraphQLSchema, NonNullTypeNode, language
 from graphql.language.ast import (
@@ -469,6 +470,7 @@ class OperationsPlugin(Plugin):
 
     """
 
+    module: ClassVar[str | None] = "operations"
     config: OperationsPluginConfig = Field(default_factory=OperationsPluginConfig)
 
     def generate_ast(

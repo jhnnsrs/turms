@@ -1,8 +1,8 @@
 import ast
 import json
 import os
-from collections.abc import Callable
-from typing import Any, TextIO
+from collections.abc import Callable, Sequence
+from typing import Any, TextIO, cast
 
 import yaml
 from graphql import (
@@ -36,6 +36,7 @@ from turms.parsers.base import Parser
 from turms.plugins.base import Plugin
 from turms.processors.base import Processor
 from turms.registry import ClassRegistry
+from turms.split import BASE_MODULE, FLOW_LIMIT, assign_module, flow_steps, split_tree
 from turms.stylers.base import Styler
 
 from .errors import GenerationError
@@ -226,6 +227,11 @@ def write_code_to_file(code: str, outdir: str, filepath: str) -> str:
     return generated_file
 
 
+def write_modules(modules: dict[str, str], outdir: str) -> list[str]:
+    """Writes the generated modules, by file name, and returns their paths."""
+    return [write_code_to_file(code, outdir, name) for name, code in modules.items()]
+
+
 def write_schema_to_file(
     schema: GraphQLSchema,
     outdir: str,
@@ -304,13 +310,9 @@ def gen(
                 f"-------------- Generating project: {key} --------------"
             )
 
-            generated_code, schema = generate(project)
+            modules, schema = generate_modules(project)
 
-            write_code_to_file(
-                generated_code,
-                overwrite_path or project.extensions.turms.out_dir,
-                project.extensions.turms.generated_name,
-            )
+            write_modules(modules, overwrite_path or project.extensions.turms.out_dir)
 
             if project.extensions.turms.dump_schema:
                 write_schema_to_file(
@@ -483,6 +485,17 @@ def build_schema_from_schema_type(
 def generate(
     project: GraphQLProject, log: LogFunction | None = None
 ) -> tuple[str, GraphQLSchema]:
+    """Generates the code of ``generated_name``.
+
+    With ``split`` that is one of several modules: see :func:`generate_modules`.
+    """
+    modules, schema = generate_modules(project, log=log)
+    return modules[project.extensions.turms.generated_name], schema
+
+
+def generate_modules(
+    project: GraphQLProject, log: LogFunction | None = None
+) -> tuple[dict[str, str], GraphQLSchema]:
     """Genrates the code according to the configugration
 
     The code is generated in the following order:
@@ -498,7 +511,7 @@ def generate(
         project (GraphQLConfig): The configuraion for the generation
 
     Returns:
-        str: The generated code
+        dict[str, str]: The generated code, by file name
     """
     if not log:
         log = print_logger
@@ -548,7 +561,7 @@ def generate(
             get_console().print(f"Using Processor {styler}")
         processors.append(styler)
 
-    code = generate_code(
+    code = generate_module_code(
         gen_config,
         schema,
         plugins=plugins,
@@ -561,8 +574,8 @@ def generate(
     return code, schema
 
 
-def parse_asts_to_string(generated_ast: list[ast.AST]) -> str:
-    module = ast.Module(body=generated_ast, type_ignores=[])
+def parse_asts_to_string(generated_ast: Sequence[ast.AST]) -> str:
+    module = ast.Module(body=cast(list[ast.stmt], generated_ast), type_ignores=[])
     return ast.unparse(ast.fix_missing_locations(module))
 
 
@@ -602,7 +615,10 @@ def generate_ast(
 
     for plugin in plugins:
         try:
-            global_tree += plugin.generate_ast(schema, config, registry)
+            generated = plugin.generate_ast(schema, config, registry)
+            # duck-typed plugins may not say
+            assign_module(generated, getattr(plugin, "module", None))
+            global_tree += generated
         except Exception as e:
             raise GenerationError(
                 f"{plugin.__class__.__name__} failed!\n {str(e)}"
@@ -616,9 +632,9 @@ def generate_ast(
     global_tree = modernize_annotations(global_tree, config, registry)
     global_tree = quote_signatures(global_tree)
 
-    global_tree = (
-        registry.generate_imports() + registry.generate_builtins() + global_tree
-    )
+    builtins = registry.generate_builtins()
+    assign_module(builtins, BASE_MODULE)
+    global_tree = registry.generate_imports() + builtins + global_tree
     if not skip_forwards:
         global_tree += registry.generate_forward_refs()
 
@@ -660,23 +676,11 @@ def parse_ast(
 
 def process_code(
     config: GeneratorConfig,
-    code: list[ast.AST],
+    code: str,
     processors: list[Processor] | None = None,
     log: LogFunction = print_logger,
-) -> list[ast.AST]:
-    """Parses the ast with the plugins
-
-    Args:
-        ast (List[ast.AST]): The ast to parse
-        plugins (Optional[List[Plugin]], optional): The plugins to use. Defaults to [].
-        stylers (Optional[List[Styler]], optional): The plugins to use. Defaults to [].
-
-    Raises:
-        GenerationError: Errors involving the generation of the ast
-
-    Returns:
-        List[ast.AST]: The parsed ast (as list, not as module)
-    """
+) -> str:
+    """The code after every processor, each given what the one before returned."""
 
     processors = processors or []
 
@@ -700,6 +704,37 @@ def generate_code(
     processors: list[Processor] | None = None,
     log: LogFunction = print_logger,
 ) -> str:
+    """The code of ``generated_name`` (see :func:`generate_module_code`)."""
+    modules = generate_module_code(
+        config,
+        schema,
+        plugins=plugins,
+        stylers=stylers,
+        parsers=parsers,
+        processors=processors,
+        log=log,
+    )
+    return modules[config.generated_name]
+
+
+def generate_module_code(
+    config: GeneratorConfig,
+    schema: GraphQLSchema,
+    plugins: list[Plugin] | None = None,
+    stylers: list[Styler] | None = None,
+    parsers: list[Parser] | None = None,
+    processors: list[Processor] | None = None,
+    log: LogFunction = print_logger,
+) -> dict[str, str]:
+    """The code by file name: ``generated_name`` alone, or what ``split`` adds to it."""
+    if config.split and any(
+        p.type == "turms.processors.merge.MergeProcessor" for p in config.processors
+    ):
+        raise GenerationError(
+            "`split` writes several modules and the MergeProcessor merges into one: "
+            "use one of them."
+        )
+
     generated_ast = generate_ast(
         config,
         schema,
@@ -710,8 +745,26 @@ def generate_code(
     )
 
     parsed_ast = parse_ast(config, generated_ast, parsers=parsers, log=log)
-    code = parse_asts_to_string(parsed_ast)
 
-    processed_code = process_code(config, code, processors=processors, log=log)
+    stem, extension = os.path.splitext(config.generated_name)
+    trees = split_tree(parsed_ast, stem) if config.split else {stem: parsed_ast}
 
-    return processed_code
+    modules = {}
+    for name, tree in trees.items():
+        if flow_steps(tree) > FLOW_LIMIT:
+            log(
+                f"{name}{extension} is larger than what pyright follows in one module: "
+                "it will take the enums imported from it for plain strings. "
+                + (
+                    "Select less, or split it into several projects."
+                    if config.split
+                    else "Set `split: true` to write it as several modules."
+                ),
+                level="WARNING",
+            )
+        code = parse_asts_to_string(tree)
+        modules[name + extension] = process_code(
+            config, code, processors=processors, log=log
+        )
+
+    return modules

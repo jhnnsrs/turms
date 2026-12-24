@@ -3,6 +3,7 @@ import re
 import textwrap
 from dataclasses import dataclass
 from keyword import iskeyword
+from typing import ClassVar
 
 from graphql import (
     GraphQLInputObjectType,
@@ -1065,6 +1066,7 @@ class InputsPlugin(Plugin):
 
     """
 
+    module: ClassVar[str | None] = "inputs"
     config: InputsPluginConfig = Field(default_factory=InputsPluginConfig)
 
     def generate_ast(

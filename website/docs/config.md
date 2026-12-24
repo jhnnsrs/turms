@@ -68,6 +68,7 @@ validated by pydantic — unknown keys are rejected, so typos fail loudly.
 | --- | --- | --- | --- |
 | `out_dir` | `str` | `"api"` | The output directory for the generated file |
 | `generated_name` | `str` | `"schema.py"` | The name of the generated file within `out_dir` |
+| `split` | `bool` | `false` | Write enums, inputs, fragments and operations each to a module of their own (`schema_enums.py`, ...). `generated_name` still exports everything. For large schemas: past a size pyright stops following a module and takes the enums imported from it for plain strings; turms warns when that happens |
 | `documents` | `str` | – | Glob of documents to parse; overrides the project-level `documents` |
 | `domain` | `str` | – | Domain of the GraphQL API (set as a config variable) |
 | `verbose` | `bool` | `false` | Enable verbose logging |

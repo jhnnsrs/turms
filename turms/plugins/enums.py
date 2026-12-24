@@ -1,5 +1,6 @@
 import ast
 from collections.abc import Sequence
+from typing import ClassVar
 
 from graphql import GraphQLSchema
 from graphql.type.definition import (
@@ -142,6 +143,7 @@ class EnumsPlugin(Plugin):
     By providing a config, you can skip enums that start with an underscore and
     prepend and append strings to the generated enums."""
 
+    module: ClassVar[str | None] = "enums"
     config: EnumsPluginConfig = Field(default_factory=EnumsPluginConfig)
 
     def generate_ast(

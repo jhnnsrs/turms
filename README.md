@@ -255,6 +255,7 @@ turms complies with [graphql-config](https://www.graphql-config.com/docs/user/us
 | --- | --- | --- |
 | `out_dir` | `"api"` | Output directory |
 | `generated_name` | `"schema.py"` | Output file name |
+| `split` | `false` | One module per kind of class, all exported from `generated_name`; for schemas too large for pyright to follow in one |
 | `documents` | – | Glob of documents (overrides the project-level `documents`) |
 | `scalar_definitions` | `{}` | Map of custom GraphQL scalars to Python types (`DateTime: datetime.datetime`) — required for every non-standard scalar |
 | `object_bases` | `["pydantic.BaseModel"]` | Base class(es) for generated models |
