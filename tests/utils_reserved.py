@@ -11,7 +11,13 @@ class WithGetBeastsMethod:
     def get_beasts(self) -> None: ...
 
 
-class BeastApi:
+class OldOperations:
+    """Stands in for a group's mixin the previous generation had."""
+
+    def create_beast(self) -> None: ...
+
+
+class BeastApi(OldOperations):
     """Stands in for a previous generation of the client class being generated."""
 
     def get_beasts(self) -> None: ...

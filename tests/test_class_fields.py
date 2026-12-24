@@ -463,7 +463,7 @@ def test_a_single_value_is_typed_as_its_literal(tmp_path: Path) -> None:
 
 # --- client_fields: what a client's operations gather onto its class ----------------------
 
-from turms.class_fields import Collector, Groups  # noqa: E402
+from turms.class_fields import ClassField, Collector, Groups  # noqa: E402
 from turms.plugins.client import ClientPlugin, ClientPluginConfig  # noqa: E402
 
 client_sdl = """
@@ -547,6 +547,7 @@ def _client(
     docs: str = client_documents,
     sdl: str = client_sdl,
     schema: GraphQLSchema | None = None,
+    **client_config: Any,
 ) -> tuple[_GeneratedClient, str]:
     (tmp_path / "ops.graphql").write_text(docs)
     config = GeneratorConfig(documents=str(tmp_path / "*.graphql"))
@@ -560,7 +561,11 @@ def _client(
             FragmentsPlugin(),
             OperationsPlugin(),
             ClientPlugin(
-                config=ClientPluginConfig(client_class="ImageApi", client_fields=fields)
+                config=ClientPluginConfig(
+                    client_class="ImageApi",
+                    client_fields=[ClassField.model_validate(f) for f in fields],
+                    **client_config,
+                )
             ),
         ],
     )
@@ -765,3 +770,46 @@ def test_client_fields_refuse_an_introspected_schema(tmp_path: Path) -> None:
     )
     with pytest.raises(GenerationError, match="introspected"):
         _client(tmp_path, [SCOPES], schema=introspected)
+
+
+def test_operations_are_grouped_into_mixins_that_clients_are_made_of(
+    tmp_path: Path,
+) -> None:
+    api, module = _client(
+        tmp_path,
+        [_with(SCOPES, required=False)],
+        docs=client_documents + "\nquery Open { open { id } }\n",
+        group_by={**SCOPES["collector"], "required": False},
+        clients={"Reader": ["read"], "Thumber": ["read", "thumbnail"]},
+    )
+    namespace: dict = {}
+    exec(module, namespace)
+    methods = {
+        name: {m for m in dir(namespace[name]) if not m.startswith("_") and m[0] != "a"}
+        for name in ("ImageApi", "Reader", "Thumber", "ReadOperations")
+    }
+    # What holds nothing is in every client, what holds two values only where both are.
+    assert methods == {
+        "ReadOperations": {"get"},
+        "Reader": {"get", "open"},
+        "Thumber": {"get", "open", "thumbs"},
+        "ImageApi": {"get", "open", "thumbs", "create", "watch"},
+    }
+    # Not the first mixin's: that is what plain inheritance gives.
+    assert api.__scopes__ == ("read", "thumbnail", "watch", "write")
+    assert namespace["Reader"].__scopes__ == ("read",)
+    assert namespace["Thumber"].__scopes__ == ("read", "thumbnail")
+
+
+@pytest.mark.parametrize(
+    ("clients", "message"),
+    [
+        ({"Reader": ["raed"]}, "raed, which no operation has"),
+        ({"ReadOperations": ["read"]}, "Two generated classes are named"),
+    ],
+)
+def test_a_client_that_cannot_be_what_it_says_is_refused(
+    tmp_path: Path, clients: dict[str, list[str]], message: str
+) -> None:
+    with pytest.raises((GenerationError, RegistryError), match=message):
+        _client(tmp_path, [], group_by=SCOPES["collector"], clients=clients)

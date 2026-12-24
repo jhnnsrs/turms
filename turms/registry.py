@@ -215,6 +215,9 @@ class ClassRegistry:
         #: GraphQL types a class already carries the description of
         self._described: set[str] = set()
 
+        #: The classes the client plugins generated.
+        self._client_classes: set[str] = set()
+
         self.enum_class_map: dict[str, str] = {}
         self.inputtype_class_map: dict[str, str] = {}
         self.object_class_map: dict[str, str] = {}
@@ -946,6 +949,27 @@ class ClassRegistry:
             for name, text in self.fragment_document_map.items()
             if name in self._fragment_texts
         ]
+
+    def claim_client_class(self, name: str) -> None:
+        """Refuse a client class named like another class of the module: the last one would win."""
+        taken = self._client_classes.union(
+            *(
+                classes.values()
+                for classes in (
+                    self.enum_class_map,
+                    self.inputtype_class_map,
+                    self.object_class_map,
+                    self.interface_baseclass_map,
+                    self.fragment_class_map,
+                    self.query_class_map,
+                    self.mutation_class_map,
+                    self.subscription_class_map,
+                )
+            )
+        )
+        if name in taken:
+            raise RegistryError(f"Two generated classes are named {name!r}")
+        self._client_classes.add(name)
 
     def mark_described(self, typename: str) -> None:
         """Say that a class of its own describes this type."""

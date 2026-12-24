@@ -333,6 +333,30 @@ and a directive or argument the schema does not declare, are errors.
 `class_fields` replaces `directive_class_vars` (turms 2.3): `{directive, argument, attribute}`
 is `{name: attribute, collector: {type: type_directive, directive, argument}}`.
 
+### Several clients of one API
+
+`group_by` on `turms.plugins.client.ClientPlugin` takes an operation collector and puts the
+operations into groups by the values it reads. Each group is a mixin, `client_class` is all of
+them, and `clients` lists further clients by the values they hold:
+
+```yaml
+- type: turms.plugins.client.ClientPlugin
+  client_class: MikroApi                # every operation, as without group_by
+  group_by: {type: root_field_directive, directive: auth, argument: required_scopes}
+  clients:
+    MikroReader: [mikro_read]           # class MikroReader(MikroReadOperations)
+    MikroAnnotator: [mikro_read, mikro_annotate]
+```
+
+- An operation with several values is in a client that lists them all; one with none (the
+  collector's `required: false`) is in every client.
+- `client_fields` are stamped on each mixin and each client, over the operations it has. A class
+  that combines generated ones by hand inherits the first one's: state the field yourself there,
+  or list the client under `clients`.
+- A client leaves out the methods. The operation and fragment classes are generated all the same.
+- To group by something the schema does not say, put a directive on the operations in your
+  documents and read it with `operation_directive`, or name a collector of your own.
+
 ### Modern type annotations
 
 turms writes annotations in the modern spelling — [PEP 585](https://peps.python.org/pep-0585/) builtin generics and [PEP 604](https://peps.python.org/pep-0604/) unions — whenever `min_python_version` allows it, which the default of `3.10` does:

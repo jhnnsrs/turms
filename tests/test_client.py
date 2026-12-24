@@ -235,9 +235,10 @@ def test_reserved_from_ignores_the_previous_generation_of_the_client(
         reserved_from=["tests.utils_reserved.ClientMixingInPreviousOutput"],
     )
     reserved = names_reserved_by(
-        ["tests.utils_reserved.ClientMixingInPreviousOutput"], "BeastApi"
+        ["tests.utils_reserved.ClientMixingInPreviousOutput"], {"BeastApi"}
     )
-    assert "for_task" in reserved and "get_beasts" not in reserved
+    assert "for_task" in reserved
+    assert not {"get_beasts", "create_beast"} & reserved
 
 
 @pytest.mark.parametrize("bad", ["Beast Api", "1Api", ""])

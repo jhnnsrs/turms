@@ -313,7 +313,7 @@ class RootFieldDirectiveCollector(_DirectiveCollector):
                     else "an anonymous operation"
                 )
                 raise GenerationError(
-                    f"client_fields: {root.name}.{name} ({where}) gives no @{self.directive}({self.argument}: ...)"
+                    f"{self.type}: {root.name}.{name} ({where}) gives no @{self.directive}({self.argument}: ...)"
                 )
             values.extend(
                 value
@@ -362,7 +362,7 @@ class OperationDirectiveCollector(_DirectiveCollector):
         if not applications and self.required:
             where = operation.name.value if operation.name else "an anonymous operation"
             raise GenerationError(
-                f"client_fields: {where} gives no @{self.directive}({self.argument}: ...)"
+                f"{self.type}: {where} gives no @{self.directive}({self.argument}: ...)"
             )
         return tuple(
             value
@@ -387,6 +387,21 @@ COLLECTORS: dict[str, type] = {
     "root_field_directive": RootFieldDirectiveCollector,
     "operation_directive": OperationDirectiveCollector,
 }
+
+
+def build_collector(spec: dict[str, Any]) -> Collector:
+    """The collector a config names: ``type`` is a built-in or a dotted path, the rest is its own."""
+    kind = spec.get("type")
+    if not isinstance(kind, str):
+        raise ValueError(
+            "a collector says its `type`: a built-in name or a dotted path"
+        )
+    collector_class = COLLECTORS.get(kind) or import_string(kind)
+    if not (
+        isinstance(collector_class, type) and issubclass(collector_class, Collector)
+    ):
+        raise ValueError(f"{kind!r} is not a Collector")
+    return collector_class.model_validate(spec)
 
 
 # --- the field ----------------------------------------------------------------------------
@@ -452,18 +467,7 @@ class ClassField(BaseModel):
 
     @model_validator(mode="after")
     def _build(self) -> ClassField:
-        spec = dict(self.collector)
-        kind = spec.get("type")
-        if not isinstance(kind, str):
-            raise ValueError(
-                "a collector says its `type`: a built-in name or a dotted path"
-            )
-        collector_class = COLLECTORS.get(kind) or import_string(kind)
-        if not (
-            isinstance(collector_class, type) and issubclass(collector_class, Collector)
-        ):
-            raise ValueError(f"{kind!r} is not a Collector")
-        self._collector = collector_class.model_validate(spec)
+        self._collector = build_collector(self.collector)
 
         if (
             self.combine is not None
@@ -563,5 +567,6 @@ __all__ = [
     "OperationDirectiveCollector",
     "RootFieldDirectiveCollector",
     "TypeDirectiveCollector",
+    "build_collector",
     "check_target",
 ]
