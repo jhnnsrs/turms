@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ast
 import importlib
+import inspect
 import re
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
@@ -166,6 +167,12 @@ class ClientPluginConfig(OperationFuncsConfig):
         return self.aexecute if is_async else self.execute
 
 
+def _wraps_inherited(name: str, value: object) -> bool:
+    """Whether a method calls the one it overrides: ``super().<name>(...)``."""
+    code = getattr(inspect.unwrap(value), "__code__", None) if callable(value) else None
+    return code is not None and {"super", name} <= set(code.co_names)
+
+
 def names_reserved_by(
     dotted_paths: list[str], generated: Collection[str] = ()
 ) -> set[str]:
@@ -175,7 +182,8 @@ def names_reserved_by(
     base's own bases in its module, are skipped: they are the previous output of what is
     being generated, and must not reserve the names it is about to emit again. So is an
     attribute that is one of theirs restated, as ``__scopes__ = Api.__scopes__`` in a class
-    that has several of them to inherit from.
+    that has several of them to inherit from, and a method of theirs that a class wraps: one
+    that calls the generated one through ``super()`` hides it on purpose.
     """
     names: set[str] = set()
     for path in dotted_paths:
@@ -194,7 +202,11 @@ def names_reserved_by(
             names |= {
                 name
                 for name, value in vars(klass).items()
-                if not any(vars(base).get(name, names) is value for base in previous)
+                if not any(
+                    vars(base)[name] is value or _wraps_inherited(name, value)
+                    for base in previous
+                    if name in vars(base)
+                )
             }
         names |= set(getattr(cls, "model_fields", {}) or {})
     return names

@@ -48,3 +48,28 @@ class ClientRestatingItsOwn(ReaderApi):
 
 class ClientOfBoth(ClientRestatingItsOwn, WriterApi):
     scopes = WriterApi.scopes
+
+
+class QueryApi:
+    """Of the previous generation, with methods."""
+
+    def get_beasts(self) -> list[str]:
+        return []
+
+    async def aget_beasts(self) -> list[str]:
+        return []
+
+    def create_beast(self) -> None: ...
+
+
+class ClientWrappingItsOwn(QueryApi):
+    """Takes more than the generated methods do. The last one only happens to be called the same."""
+
+    def get_beasts(self, kind: str = "") -> list[str]:
+        return [one for one in super().get_beasts() if kind in one]
+
+    async def aget_beasts(self, kind: str = "") -> list[str]:
+        return [one for one in await super().aget_beasts() if kind in one]
+
+    def create_beast(self) -> None:
+        self.get_beasts()

@@ -249,6 +249,15 @@ def test_a_generated_attribute_restated_is_not_reserved() -> None:
     assert "limits" in reserved and "scopes" not in reserved
 
 
+def test_a_generated_method_that_is_wrapped_is_not_reserved() -> None:
+    """A client that takes more than an operation does stays regenerable; one that shadows it does not."""
+    reserved = names_reserved_by(
+        ["tests.utils_reserved.ClientWrappingItsOwn"], {"QueryApi"}
+    )
+    assert not {"get_beasts", "aget_beasts"} & reserved
+    assert "create_beast" in reserved
+
+
 @pytest.mark.parametrize("bad", ["Beast Api", "1Api", ""])
 def test_client_class_must_be_an_identifier(bad: str) -> None:
     with pytest.raises(ValidationError, match="identifier"):
