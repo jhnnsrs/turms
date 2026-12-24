@@ -34,4 +34,4 @@ def test_complex_operations(countries_schema: GraphQLSchema) -> None:
     generated = ast.unparse(ast.fix_missing_locations(md))
     # Enum is imported exactly when an enum is generated.
     assert ("from enum import Enum" in generated) == ("(str, Enum)" in generated)
-    assert "class Query(BaseModel)" in generated, "No Query was detected"
+    assert "class Query(_DeferredModel)" in generated, "No Query was detected"
