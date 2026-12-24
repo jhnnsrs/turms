@@ -13,7 +13,7 @@ from .utils import (
 
 
 def test_generation(multiple_forward_references_schema: GraphQLSchema) -> None:
-    config = GeneratorConfig()
+    config = GeneratorConfig(defer_build=False)
 
     generated_ast = generate_ast(
         config,

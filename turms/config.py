@@ -497,11 +497,12 @@ class GeneratorConfig(BaseSettings):
     skip_forwards: bool = False
     """Skip generating automatic forwards reference for the generated models"""
 
-    defer_build: bool = False
+    defer_build: bool = True
     """Build each pydantic model on its first use instead of at import.
 
     A large module imports much faster. What cannot be built, such as a base that breaks
-    a field, then shows on first use and not at import."""
+    a field, then shows on first use and not at import. Classes with a base of your own
+    in place of ``BaseModel`` build as that base says."""
 
     min_python_version: PythonVersion = Field(
         default="3.10",

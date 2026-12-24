@@ -249,7 +249,7 @@ def test_an_external_union_imports_the_union_and_generates_none_of_its_members(
 
     generated = parse_asts_to_string(_generate_with_external(tmp_path, TRANSFORM_UNION))
 
-    assert "class CreateTransformationInput(BaseModel)" in generated
+    assert "class CreateTransformationInput(_DeferredModel)" in generated
     assert "from transforms import" in generated
     for name in TRANSFORM_UNION:
         assert f"class {name}(" not in generated

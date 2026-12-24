@@ -623,26 +623,35 @@ def parse_asts_to_string(generated_ast: Sequence[ast.AST]) -> str:
     return ast.unparse(module)
 
 
-def defer_models(tree: Sequence[ast.AST], registry: ClassRegistry) -> None:
-    """Swap ``BaseModel`` for a base that builds a model on its first use."""
-    deferred = False
+def defer_models(tree: Sequence[ast.AST], registry: ClassRegistry) -> set[str]:
+    """Swap ``BaseModel`` for a base that builds a model on its first use.
+
+    Returns:
+        The classes that are now deferred, also by a base that is.
+    """
+    deferred: set[str] = set()
     for root in tree:
         for node in ast.walk(root):
             if not isinstance(node, ast.ClassDef):
                 continue
             for base in node.bases:
-                if isinstance(base, ast.Name) and base.id == "BaseModel":
+                if not isinstance(base, ast.Name):
+                    continue
+                if base.id == "BaseModel":
                     base.id = "_DeferredModel"
-                    deferred = True
-    if not deferred:
+                    deferred.add("_DeferredModel")
+                if base.id in deferred:
+                    deferred.add(node.name)
+    if deferred:
+        registry.register_import("pydantic.BaseModel")
+        registry.register_import("pydantic.ConfigDict")
+        registry.register_builtin("_DeferredModel")
+    elif "defer_build" in registry.config.model_fields_set:
         registry.warn(
             "defer_build changes nothing: no generated class has BaseModel as a base. "
             "Set it in the model_config of the bases you configured."
         )
-        return
-    registry.register_import("pydantic.BaseModel")
-    registry.register_import("pydantic.ConfigDict")
-    registry.register_builtin("_DeferredModel")
+    return deferred
 
 
 def generate_ast(
@@ -695,8 +704,7 @@ def generate_ast(
         if finalize:
             finalize(config, registry)
 
-    if config.defer_build:
-        defer_models(global_tree, registry)
+    deferred = defer_models(global_tree, registry) if config.defer_build else set()
 
     # The builtins first: one may need an import of its own
     builtins = registry.generate_builtins()
@@ -705,8 +713,8 @@ def generate_ast(
     assign_module(texts, DOCUMENTS_MODULE)
     global_tree = registry.generate_imports() + builtins + texts + global_tree
     # A rebuild builds at once; a deferred model finds what it names on its first use
-    if not skip_forwards and not config.defer_build:
-        global_tree += registry.generate_forward_refs()
+    if not skip_forwards:
+        global_tree += registry.generate_forward_refs(deferred)
 
     return global_tree
 

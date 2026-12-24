@@ -240,6 +240,7 @@ def test_alias_mode_is_independent_of_enabled_and_types(tmp_path: Path) -> None:
         documents=str(tmp_path / "**/*.graphql"),
         # options entirely off, and scoped to a type that is not INPUT
         options=OptionsConfig(enabled=False, alias_mode="split", types=["fragment"]),
+        defer_build=False,
     )
     generated = parse_to_code(
         generate_ast(

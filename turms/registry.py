@@ -1,5 +1,5 @@
 import ast
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from keyword import iskeyword
 
 from graphql import (
@@ -893,10 +893,10 @@ class ClassRegistry:
 
         return builtins
 
-    def generate_forward_refs(self) -> list[ast.AST]:
+    def generate_forward_refs(self, deferred: Collection[str] = ()) -> list[ast.AST]:
         tree: list[ast.AST] = []
 
-        for reference in sorted(self.forward_references):
+        for reference in sorted(self.forward_references.difference(deferred)):
             tree.append(
                 ast.Expr(
                     value=ast.Call(

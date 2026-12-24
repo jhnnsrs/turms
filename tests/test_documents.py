@@ -8,13 +8,18 @@ import pytest
 from graphql import GraphQLSchema, build_schema, parse, validate
 
 from turms.config import GeneratorConfig
+from turms.plugins.base import Plugin
 from turms.plugins.fragments import FragmentsPlugin
+from turms.plugins.objects import ObjectsPlugin, ObjectsPluginConfig
 from turms.plugins.operations import OperationsPlugin
 from turms.run import (
     build_schema_from_schema_type,
+    generate_ast,
     generate_module_code,
     write_modules,
 )
+
+from .utils import parse_to_code
 
 SCHEMA = """
 "A vector"
@@ -108,6 +113,25 @@ def test_a_deferred_model_builds_on_first_use(tmp_path: Path, split: bool) -> No
         "print(Q.__pydantic_complete__, Q.Arguments.model_config['defer_build'])",
     )
     assert out.split() == ["False", "1.0", "True", "True"]
+
+
+def test_a_base_of_ones_own_decides_when_it_builds() -> None:
+    """Such classes are rebuilt as ever, and only who asked for defer_build is told."""
+    schema = build_schema("type Query { a: A } type A { b: B } type B { a: A }")
+    said: list[str] = []
+
+    def log(message: str, level: str = "INFO") -> None:
+        said.append(message)
+
+    def generate(config: GeneratorConfig) -> str:
+        own = ObjectsPluginConfig(object_bases=["mocks.ExtraArg"])
+        plugins: list[Plugin] = [ObjectsPlugin(config=own)]
+        return parse_to_code(generate_ast(config, schema, plugins=plugins, log=log))
+
+    assert "A.model_rebuild()" in generate(GeneratorConfig())
+    assert not said
+    generate(GeneratorConfig(defer_build=True))
+    assert "defer_build changes nothing" in said[0]
 
 
 def test_the_meta_of_a_fragment_is_one_of_the_fragment_it_spreads(

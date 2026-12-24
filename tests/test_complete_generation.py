@@ -87,7 +87,9 @@ def test_beast_operations(beast_schema: GraphQLSchema) -> None:
     md = ast.Module(body=generated_ast, type_ignores=[])
     generated = ast.unparse(ast.fix_missing_locations(md))
     assert "Enum" not in generated  # the beasts schema declares no enum
-    assert "class Get_beasts(BaseModel):" in generated, "OpertiationsPlugin not working"
+    assert "class Get_beasts(_DeferredModel):" in generated, (
+        "OpertiationsPlugin not working"
+    )
     assert "common_name: str | None" in generated, "SnakeNodeName not working"
 
 
@@ -115,7 +117,7 @@ def test_arkitekt_operations(arkitekt_schema: GraphQLSchema) -> None:
         "Node(name='karl',package='inter', interface='x', description='nanana', type=NodeTypeInput.GENERATOR, id='dd')",
     )
     assert "from enum import Enum" in generated, "EnumPlugin not working"
-    assert "class Create_template(BaseModel):" in generated, (
+    assert "class Create_template(_DeferredModel):" in generated, (
         "OperationsPlugin not working"
     )
 

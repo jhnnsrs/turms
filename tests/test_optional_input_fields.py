@@ -22,7 +22,7 @@ input X {
 
 
 def test_generates_schema(snapshot: Snapshot) -> None:
-    config = GeneratorConfig()
+    config = GeneratorConfig(defer_build=False)
 
     schema = build_ast_schema(parse(inputs))
 

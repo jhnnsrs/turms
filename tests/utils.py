@@ -154,13 +154,23 @@ def type_check_with(
     ]
 
 
+BUILD_ALL = """
+for _model in [*globals().values()]:
+    if isinstance(_model, type) and issubclass(_model, _DeferredModel):
+        _model.model_rebuild()
+"""
+
+
 def unit_test_with(
     generated_ast: list[ast.AST], test_string: str, strict_warnings: bool = False
 ) -> bool:
 
     added_code = ast.parse(dedent(test_string)).body
     # We need to unparse before otherwise there might be complaints with missing lineno
-    parsed_code = parse_to_code(generated_ast + added_code)
+    generated_code = parse_to_code(generated_ast)
+    if "class _DeferredModel(" in generated_code:
+        generated_code += BUILD_ALL  # or a model that cannot be built goes unseen
+    parsed_code = generated_code + "\n" + parse_to_code([*added_code])
 
     with tempfile.TemporaryDirectory() as tmpdirname:
         filename = write_code_to_file(parsed_code, tmpdirname, "minimal.py")
