@@ -28,16 +28,15 @@ from turms.plugins.base import Plugin, PluginConfig, rename_deprecated_keys
 from turms.recurse import (
     Scope,
     catch_bases_of_spreads,
+    generate_fields,
     generate_implementations,
-    select_of_interface,
-    type_condition,
-    type_field_node,
+    shared_fields,
+    spread_class,
 )
 from turms.registry import ClassRegistry
-from turms.schema_lookup import get_field_def
+from turms.selections import merged, non_typename_fields
 from turms.split import BY_USE
 from turms.utils import (
-    field_is_conditional,
     generate_generic_typename_field,
     generate_pydantic_config,
     generate_typename_field,
@@ -45,7 +44,6 @@ from turms.utils import (
     get_interface_bases,
     get_object_bases,
     import_bases,
-    non_typename_fields,
     parse_documents,
 )
 
@@ -53,7 +51,7 @@ logger = logging.getLogger(__name__)
 
 
 def find_fragment_dependencies_recursive(
-    selection_set: SelectionSetNode,
+    selection_set: SelectionSetNode | None,
     fragment_definitions: dict[str, FragmentDefinitionNode],
     visited: set[str],
 ) -> set[str]:
@@ -76,8 +74,8 @@ def find_fragment_dependencies_recursive(
                         fragment.selection_set, fragment_definitions, visited
                     )
                 )
-        # If it's a field with a nested selection set, dive deeper
-        elif isinstance(selection, FieldNode) and selection.selection_set:
+        # Dive deeper into what a field or an inline fragment selects
+        elif isinstance(selection, (FieldNode, InlineFragmentNode)):
             dependencies.update(
                 find_fragment_dependencies_recursive(
                     selection.selection_set, fragment_definitions, visited
@@ -180,6 +178,7 @@ def generate_fragment(
     name = registry.generate_fragment(f.name.value)
     register_fragment(f, registry)
     registry.register_fragment_type(f.name.value, type)
+    registry.fragments(client_schema).add(f)
 
     scope = Scope(client_schema, config, registry, [])
     if isinstance(type, GraphQLInterfaceType):
@@ -202,8 +201,13 @@ def _interface_fragment(
     implementation and for those the schema does not know yet."""
     registry, config = scope.registry, scope.config
     selections = non_typename_fields(f)
-    selected = select_of_interface(selections, type, name, scope)
-    shared = [_docstring(type, plugin_config), *selected.shared]
+    known = shared_fields(selections, type, scope)
+    shared = [
+        _docstring(type, plugin_config),
+        *generate_fields([merged(same) for same in known.values()], type, name, scope),
+    ]
+    # Fields that also a fragment on the interface selects, with what it selects of them
+    completed = registry.fragments(scope.schema).compose(selections, type, known)
 
     base = f"{name}Base"
     scope.tree.extend(
@@ -223,12 +227,14 @@ def _interface_fragment(
                     nodes.docstring(f"Catch all class for {base}"),
                     generate_generic_typename_field(registry, config),
                     *shared,
+                    *generate_fields(completed.fields, type, name, scope),
                 ],
             ),
         ]
     )
     registry.register_interface_fragment_implementations(
-        f.name.value, generate_implementations(type, name, base, selected, scope)
+        f.name.value,
+        generate_implementations(type, name, base, name, selections, scope),
     )
 
 
@@ -240,38 +246,20 @@ def _object_fragment(
     scope: Scope,
 ) -> None:
     registry, config = scope.registry, scope.config
+    composed = registry.fragments(scope.schema).compose(non_typename_fields(f), type)
     body: list[ast.stmt] = [
         _docstring(type, plugin_config),
         generate_typename_field(type.name, registry, config),
+        *generate_fields(composed.fields, type, name, scope),
     ]
     spreads: list[ast.expr] = []
     metas: list[ast.expr] = []
-
-    for selection in non_typename_fields(f):
-        if isinstance(selection, FragmentSpreadNode):
-            spread = selection.name.value
-            implementations = registry.interfacefragments_impl_map.get(spread)
-            if implementations is None:
-                parent = registry.inherit_fragment(spread)
-                if isinstance(registry.get_fragment_type(spread), GraphQLObjectType):
-                    # A nested class overrides the inherited one: it has to be one
-                    metas.append(
-                        ast.Attribute(
-                            value=nodes.ref(parent), attr="Meta", ctx=ast.Load()
-                        )
-                    )
-            elif type.name in implementations:
-                parent = implementations[type.name]
-            else:
-                raise GenerationError(
-                    f"Could not find implementation for {type.name} in {implementations}"
-                )
-            spreads.append(nodes.ref(parent))
-
-        elif isinstance(selection, FieldNode):
-            definition = get_field_def(scope.schema, type, selection)
-            assert definition, "Couldn't find field definition"
-            body += type_field_node(selection, name, definition, scope)
+    for spread in composed.spreads:
+        parent = nodes.ref(spread_class(spread, type, registry))
+        spreads.append(parent)
+        if isinstance(registry.get_fragment_type(spread), GraphQLObjectType):
+            # A nested class overrides the inherited one: it has to be one
+            metas.append(ast.Attribute(value=parent, attr="Meta", ctx=ast.Load()))
 
     body += generate_pydantic_config(GraphQLTypes.FRAGMENT, config, registry)
     if plugin_config.generate_meta_class:
@@ -311,66 +299,27 @@ def _union_fragment(
 ) -> None:
     """A class for each member, and the union of them under the fragment's name."""
     registry, config = scope.registry, scope.config
-    bases: dict[str, list[str]] = {}
-    fields: dict[str, list[ast.stmt]] = {}
-
-    for selection in non_typename_fields(f):
-        if isinstance(selection, FragmentSpreadNode):
-            spread = selection.name.value
-            on_type = registry.get_fragment_type(spread)
-            if isinstance(on_type, GraphQLUnionType):
-                spread_members = registry.get_union_fragment_members(spread)
-            elif isinstance(on_type, GraphQLInterfaceType):
-                spread_members = registry.get_interface_fragment_implementations(spread)
-            else:
-                # A fragment on one member says something of that member only.
-                spread_members = {on_type.name: registry.inherit_fragment(spread)}
-            for member, parent in spread_members.items():
-                bases.setdefault(member, []).append(parent)
-
-        elif isinstance(selection, InlineFragmentNode):
-            member = type_condition(selection)
-            for inner in non_typename_fields(selection):
-                if isinstance(inner, FragmentSpreadNode):
-                    bases.setdefault(member, []).append(
-                        registry.inherit_fragment(inner.name.value)
-                    )
-                elif isinstance(inner, FieldNode):
-                    member_type = scope.schema.get_type(member)
-                    definition = member_type and get_field_def(
-                        scope.schema, member_type, inner
-                    )
-                    assert definition, (
-                        f"{member}.{inner.name.value} is not in the schema"
-                    )
-                    fields.setdefault(member, []).extend(
-                        type_field_node(
-                            inner,
-                            name,
-                            definition,
-                            scope,
-                            force_optional=field_is_conditional(selection),
-                        )
-                    )
-
-        else:
-            raise AssertionError("Union types should not have fields")
-
+    fragments = registry.fragments(scope.schema)
+    selections = non_typename_fields(f)
     members = {member.name: f"{name}{member.name}" for member in type.types}
-    for member, class_name in members.items():
+    for member in type.types:
+        composed = fragments.compose(selections, member)
         body = [
-            generate_typename_field(member, registry, config),
-            *fields.get(member, ()),
+            generate_typename_field(member.name, registry, config),
+            *generate_fields(composed.fields, member, name, scope),
         ]
         scope.tree.append(
             nodes.class_def(
-                class_name,
+                members[member.name],
                 [
-                    *nodes.refs(bases.get(member, ())),
+                    *nodes.refs(
+                        spread_class(spread, member, registry)
+                        for spread in composed.spreads
+                    ),
                     *import_bases(plugin_config.fragment_bases, registry),
                     *get_object_bases(config, registry),
                 ],
-                registry.class_fields_for(member, body),
+                registry.class_fields_for(member.name, body),
             )
         )
     registry.register_union_fragment_members(f.name.value, members)
@@ -449,6 +398,10 @@ class FragmentsPlugin(Plugin):
             for fragment in ordered_fragments:
                 registry.mark_described(fragment.type_condition.name.value)
 
+        registry.reserve_classes(
+            registry.style_fragment_class(fragment.name.value)
+            for fragment in ordered_fragments
+        )
         for fragment in ordered_fragments:
             plugin_tree += generate_fragment(
                 fragment, client_schema, config, self.config, registry

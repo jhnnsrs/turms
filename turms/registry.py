@@ -1,8 +1,11 @@
 import ast
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterable
+from enum import Enum
 from keyword import iskeyword
 
 from graphql import (
+    DirectiveLocation,
+    FieldNode,
     GraphQLArgument,
     GraphQLDirective,
     GraphQLEnumType,
@@ -12,12 +15,14 @@ from graphql import (
     GraphQLNamedType,
     GraphQLObjectType,
     GraphQLSchema,
+    TypeKind,
     Undefined,
     get_nullable_type,
     is_enum_type,
     is_input_object_type,
     is_list_type,
     is_non_null_type,
+    print_ast,
     value_from_ast,
 )
 
@@ -29,6 +34,7 @@ from turms.errors import (
     NoScalarFound,
     RegistryError,
 )
+from turms.selections import Fragments
 from turms.stylers.base import Styler
 
 SCALAR_DEFAULTS: dict[str, str] = {
@@ -132,50 +138,19 @@ class _DeferredModel(BaseModel):
 """
 
 
+def _introspection_enum(name: str, members: type[Enum]) -> ast.ClassDef:
+    """An enum that every schema has, and none declares."""
+    return nodes.class_def(
+        name,
+        [nodes.ref("str"), nodes.ref("Enum")],
+        [nodes.assign(member.name, ast.Constant(member.name)) for member in members],
+    )
+
+
 built_in_map = {
-    "__TypeKind": ast.ClassDef(
-        "__TypeKind",
-        bases=[
-            ast.Name(id="str", ctx=ast.Load()),
-            ast.Name(id="Enum", ctx=ast.Load()),
-        ],
-        decorator_list=[],
-        keywords=[],
-        body=[
-            ast.Assign(
-                targets=[ast.Name(id=str(value), ctx=ast.Store())],
-                value=ast.Constant(value=value),
-            )
-            for value in ["OBJECT", "INTERFACE", "UNION", "ENUM", "INPUT_OBJECT"]
-        ],
-    ),
-    "__DirectiveLocation": ast.ClassDef(
-        "__DirectiveLocation",
-        bases=[
-            ast.Name(id="str", ctx=ast.Load()),
-            ast.Name(id="Enum", ctx=ast.Load()),
-        ],
-        decorator_list=[],
-        keywords=[],
-        body=[
-            ast.Assign(
-                targets=[ast.Name(id=str(value), ctx=ast.Store())],
-                value=ast.Constant(value=value),
-            )
-            for value in [
-                "SCALAR",
-                "OBJECT",
-                "FIELD_DEFINITION",
-                "ARGUMENT_DEFINITION",
-                "INTERFACE",
-                "UNION",
-                "ENUM",
-                "ENUM_VALUE",
-                "INPUT_OBJECT",
-                "INPUT_FIELD_DEFINITION",
-                "SCHEMA",
-            ]
-        ],
+    "__TypeKind": _introspection_enum("__TypeKind", TypeKind),
+    "__DirectiveLocation": _introspection_enum(
+        "__DirectiveLocation", DirectiveLocation
     ),
     "UNSET": ast.parse(_UNSET_SRC).body,
     "GraphQLDefault": ast.parse(_GRAPHQL_DEFAULT_SRC).body[0],
@@ -234,6 +209,13 @@ class ClassRegistry:
         self.registered_union_fragments: dict[str, str] = {}
         self.forward_references: set[str] = set()
         self.fragment_type_map: dict[str, GraphQLNamedType] = {}
+        self._fragments: Fragments | None = None
+
+        #: By the name of a class that a field answers with: what it was generated for,
+        #: and the annotation it ended up as
+        self._claimed: dict[str, tuple[FieldNode, GraphQLNamedType]] = {}
+        self._annotations: dict[str, ast.expr] = {}
+        self._reserved: set[str] = set()
 
         # Maps for the interface fragments and union fragments
         self.interfacefragments_impl_map: dict[str, dict[str, str]] = {}
@@ -683,6 +665,41 @@ class ClassRegistry:
         self.fragment_class_map[fragmentname] = real_classname
         return real_classname
 
+    def fragments(self, schema: GraphQLSchema) -> Fragments:
+        """The fragments generated so far."""
+        if self._fragments is None:
+            self._fragments = Fragments(schema)
+        return self._fragments
+
+    def reserve_classes(self, names: Iterable[str]) -> None:
+        """Keep these names from the classes that fields answer with."""
+        self._reserved.update(names)
+
+    def claim_class(
+        self, name: str, node: FieldNode, type: GraphQLNamedType
+    ) -> tuple[str, ast.expr | None]:
+        """A name for the class that ``node`` answers with, and its annotation if a
+        field that selects the same was given that name before.
+
+        ``a { b }`` and ``aB`` both ask for ``AB``: the second is numbered."""
+        taken = self._reserved.union(
+            self.enum_class_map.values(), self.inputtype_class_map.values()
+        )
+        free, count = name, 1
+        while True:
+            if free not in taken:
+                before = self._claimed.get(free)
+                if before is None:
+                    self._claimed[free] = (node, type)
+                    return free, None
+                if before[1] is type and _selects(before[0]) == _selects(node):
+                    return free, self._annotations.get(free)
+            count += 1
+            free = f"{name}{count}"
+
+    def remember_class(self, name: str, annotation: ast.expr) -> None:
+        self._annotations[name] = annotation
+
     def register_fragment_type(
         self, fragmentname: str, typename: GraphQLNamedType
     ) -> None:
@@ -724,7 +741,7 @@ class ClassRegistry:
     def get_interface_fragment_implementation_or_none(
         self, fragmentname: str, typename: str
     ) -> str | None:
-        """Resolve an interface fragment spread against a concrete object type.
+        """The class of an interface fragment that is spread on a concrete type.
 
         A fragment defined on an interface (e.g. ``fragment Layer on Layer``)
         is generated as one implementation class per concrete type
@@ -733,30 +750,10 @@ class ClassRegistry:
         field whose type is a concrete object (``createLayer: ImageLayer!``),
         the reference must point at that object's implementation class.
 
-        Returns the implementation class name for ``typename`` if
-        ``fragmentname`` is an interface fragment spread into that concrete
-        implementation. Returns ``None`` when ``fragmentname`` is not an
-        interface fragment, or when ``typename`` is the interface itself (the
-        field genuinely returns the interface and keeps its union semantics);
-        in both cases the caller should fall back to a plain fragment
-        reference.
+        ``None`` when ``fragmentname`` is not on an interface, or when ``typename``
+        is none of its implementations.
         """
-        implementation_map = self.interfacefragments_impl_map.get(fragmentname)
-        if implementation_map is None:
-            return None
-        if typename in implementation_map:
-            return implementation_map[typename]
-
-        fragment_type = self.fragment_type_map.get(fragmentname)
-        if fragment_type is not None and fragment_type.name == typename:
-            # Spread into a field typed as the interface itself.
-            return None
-
-        raise RegistryError(
-            f"Interface fragment '{fragmentname}' has no implementation for "
-            f"type '{typename}'. Available implementations: "
-            f"{list(implementation_map)}."
-        )
+        return self.interfacefragments_impl_map.get(fragmentname, {}).get(typename)
 
     def inherit_fragment(self, typename: str, allow_forward: bool = True) -> str:
         if typename not in self.fragment_class_map:
@@ -1038,6 +1035,10 @@ class ClassRegistry:
 
     def warn(self, message: str) -> None:
         self.log(message, level="WARNING")
+
+
+def _selects(node: FieldNode) -> str:
+    return print_ast(node.selection_set) if node.selection_set else ""
 
 
 #: The python type a stamped directive argument of a builtin scalar holds.

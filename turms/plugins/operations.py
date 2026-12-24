@@ -4,7 +4,6 @@ from typing import ClassVar
 
 from graphql import GraphQLSchema, NonNullTypeNode
 from graphql.language.ast import (
-    FieldNode,
     OperationDefinitionNode,
     OperationType,
     VariableDefinitionNode,
@@ -16,9 +15,10 @@ from turms import nodes
 from turms.config import GeneratorConfig, GraphQLTypes
 from turms.documents import generate_document
 from turms.plugins.base import Plugin, PluginConfig
-from turms.recurse import Scope, type_field_node
+from turms.recurse import Scope, generate_fields, spread_class
 from turms.registry import ClassRegistry
-from turms.schema_lookup import get_field_def, get_operation_root_type
+from turms.schema_lookup import get_operation_root_type
+from turms.selections import is_discriminator, non_typename_fields
 from turms.split import BY_USE
 from turms.utils import (
     annotate_field_metadata,
@@ -27,7 +27,6 @@ from turms.utils import (
     generate_typename_field,
     import_bases,
     inspect_operation_for_documentation,
-    non_typename_fields,
     parse_documents,
     parse_value_node,
     recurse_type_annotation,
@@ -115,6 +114,7 @@ def _argument(
         registry.register_import("pydantic.Field")
         keywords += generate_alias_keywords(field_name, name, config, registry)
     if omittable:
+        registry.register_import("pydantic.Field")
         keywords.append(nodes.keyword("default", None))
     return nodes.field(
         field_name,
@@ -167,24 +167,16 @@ def generate_operation(
     body: list[ast.stmt] = [
         nodes.docstring(documentation or "No documentation found for this operation.")
     ]
-    if any(
-        isinstance(selection, FieldNode) and selection.name.value == "__typename"
-        for selection in o.selection_set.selections
-    ):
+    if any(is_discriminator(selection) for selection in o.selection_set.selections):
         body.append(generate_typename_field(root.name, registry, config))
 
-    fields: list[ast.AnnAssign] = []
-    for selection in non_typename_fields(o):
-        if not isinstance(selection, FieldNode):
-            raise ValueError(f"Unsupported selection set node type: {type(selection)}")
-        definition = get_field_def(client_schema, root, selection)
-        assert definition, "Couldn't find field definition"
-        generated = type_field_node(selection, class_name, definition, scope)
-        fields += [node for node in generated if isinstance(node, ast.AnnAssign)]
-        body += generated
+    composed = registry.fragments(client_schema).compose(non_typename_fields(o), root)
+    fields = generate_fields(composed.fields, root, class_name, scope)
+    body += fields
 
-    if len(fields) == 1:
-        registry.register_operation_single(o.name.value, fields[0].annotation)
+    annotations = [f.annotation for f in fields if isinstance(f, ast.AnnAssign)]
+    if len(annotations) == 1 and not composed.spreads:
+        registry.register_operation_single(o.name.value, annotations[0])
 
     if plugin_config.create_arguments:
         body.append(_arguments_class(o, config, plugin_config, registry))
@@ -198,7 +190,12 @@ def generate_operation(
     return [
         *scope.tree,
         nodes.class_def(
-            class_name, import_bases(bases or config.object_bases, registry), body
+            class_name,
+            [
+                *nodes.refs(spread_class(s, root, registry) for s in composed.spreads),
+                *import_bases(bases or config.object_bases, registry),
+            ],
+            body,
         ),
     ]
 

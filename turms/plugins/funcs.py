@@ -7,6 +7,7 @@ from typing import Any, Protocol
 
 from graphql import (
     FragmentSpreadNode,
+    GraphQLField,
     GraphQLInputObjectType,
     GraphQLInputType,
     GraphQLList,
@@ -18,13 +19,16 @@ from graphql import (
     VariableNode,
     get_named_type,
     get_nullable_type,
+    print_ast,
 )
 from graphql.language.ast import (
     FieldNode,
     NonNullTypeNode,
     OperationDefinitionNode,
     OperationType,
+    SelectionNode,
     TypeNode,
+    ValueNode,
 )
 from graphql.type.definition import (
     GraphQLEnumType,
@@ -43,17 +47,16 @@ from turms.schema_lookup import (
     get_operation_root_type,
     input_field_is_required,
 )
+from turms.selections import is_discriminator, non_typename_fields, target_from_node
 from turms.utils import (
     capitalize_first,
     inspect_operation_for_documentation,
     is_oneof_input_type,
-    non_typename_fields,
     parse_documents,
     recurse_outputtype_annotation,
     recurse_outputtype_label,
     recurse_type_annotation,
     recurse_type_label,
-    target_from_node,
 )
 
 logger = logging.getLogger(__name__)
@@ -614,6 +617,24 @@ def get_operation_class_name(
     raise Exception("Incorrect Operation Type ")  # pragma: no cover
 
 
+def _answering_fragment(
+    selections: list[SelectionNode], definition: GraphQLField, registry: ClassRegistry
+) -> str | None:
+    """The class of the fragment a field answers with, if that is all it selects."""
+    if len(selections) != 1 or not isinstance(selections[0], FragmentSpreadNode):
+        return None
+    name, type = selections[0].name.value, get_named_type(definition.type)
+    for classes in (
+        registry.interfacefragments_impl_map,
+        registry.unionfragment_members_map,
+    ):
+        if type.name in classes.get(name, {}):
+            return classes[name][type.name]
+    if registry.get_fragment_type(name).name != type.name:
+        return None
+    return registry.inherit_fragment(name)
+
+
 def get_return_type_annotation(
     o: OperationDefinitionNode,
     client_schema: GraphQLSchema,
@@ -640,31 +661,15 @@ def get_return_type_annotation(
 
         sub_nodes = non_typename_fields(collapsable_field)
         field_definition = get_field_def(client_schema, root, collapsable_field)
+        assert field_definition, "Couldn't find field definition"
 
         if len(sub_nodes) == 0:  # pragma: no cover
             return recurse_outputtype_annotation(field_definition.type, registry)
 
-        if len(sub_nodes) == 1:  # Dealing with one Element
-            collapsable_fragment_field = sub_nodes[0]
-            if isinstance(
-                collapsable_fragment_field, FragmentSpreadNode
-            ):  # Dealing with a on element fragment
-                implementation = registry.get_interface_fragment_implementation_or_none(
-                    collapsable_fragment_field.name.value,
-                    get_named_type(field_definition.type).name,
-                )
-                overwrite_final = (
-                    implementation
-                    if implementation is not None
-                    else registry.reference_fragment(
-                        collapsable_fragment_field.name.value, "", allow_forward=False
-                    ).id
-                )
-                return recurse_outputtype_annotation(
-                    field_definition.type,
-                    registry,
-                    overwrite_final=overwrite_final,
-                )
+        if fragment := _answering_fragment(sub_nodes, field_definition, registry):
+            return recurse_outputtype_annotation(
+                field_definition.type, registry, overwrite_final=fragment
+            )
 
         field_name = (
             collapsable_field.name.value
@@ -700,32 +705,15 @@ def get_return_type_string(
         potential_return_type = get_field_def(
             client_schema, root, potential_return_field
         )
+        assert potential_return_type, "Couldn't find field definition"
 
         if len(sub_nodes) == 0:  # Dealing with a scalar type  # pragma: no cover
             return recurse_outputtype_label(potential_return_type.type, registry)
 
-        if len(sub_nodes) == 1:  # Dealing with one Element
-            collapsable_fragment_field = sub_nodes[0]
-
-            if isinstance(
-                collapsable_fragment_field, FragmentSpreadNode
-            ):  # Dealing with a on element fragment
-                implementation = registry.get_interface_fragment_implementation_or_none(
-                    collapsable_fragment_field.name.value,
-                    get_named_type(potential_return_type.type).name,
-                )
-                overwrite_final = (
-                    implementation
-                    if implementation is not None
-                    else registry.reference_fragment(
-                        collapsable_fragment_field.name.value, "", allow_forward=False
-                    ).id
-                )
-                return recurse_outputtype_label(
-                    potential_return_type.type,
-                    registry,
-                    overwrite_final=overwrite_final,
-                )
+        if fragment := _answering_fragment(sub_nodes, potential_return_type, registry):
+            return recurse_outputtype_label(
+                potential_return_type.type, registry, overwrite_final=fragment
+            )
 
         return recurse_outputtype_label(
             potential_return_type.type,
@@ -773,6 +761,12 @@ def estimate_variable_name(
                         get_field_def(client_schema, root, field),
                         description_map,
                     )
+
+
+def _literal(value: ValueNode) -> str:
+    """A value as the documentation shows it: only a nested string has quotes."""
+    shown = getattr(value, "value", None)
+    return print_ast(value) if shown is None else str(shown)
 
 
 def generate_query_doc(
@@ -849,7 +843,7 @@ def generate_query_doc(
         field_description = description_map.get(v.variable.name.value, "No description")
 
         if not isinstance(v.type, NonNullTypeNode) or v.default_value:
-            description += f"    {registry.generate_parameter_name(v.variable.name.value)} ({recurse_type_label(v.type, registry)}, optional): {field_description}. {'' if not v.default_value else 'Defaults to ' + str(v.default_value.value)}\n"
+            description += f"    {registry.generate_parameter_name(v.variable.name.value)} ({recurse_type_label(v.type, registry)}, optional): {field_description}. {'' if not v.default_value else 'Defaults to ' + _literal(v.default_value)}\n"
 
     extra_kwargs = get_extra_kwargs_for_onode(definition, plugin_config)
     for kwarg in extra_kwargs:
@@ -908,7 +902,12 @@ def generate_call(
 
 def is_collapsable(o: OperationDefinitionNode) -> bool:
     assert o.selection_set is not None, "Operation needs to have at least a selection"
-    return len(o.selection_set.selections) == 1
+    selections = o.selection_set.selections
+    return (
+        len(selections) == 1
+        and isinstance(selections[0], FieldNode)
+        and not is_discriminator(selections[0])
+    )
 
 
 def generate_operation_func(

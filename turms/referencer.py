@@ -7,9 +7,7 @@ from graphql import (
     FragmentSpreadNode,
     GraphQLEnumType,
     GraphQLInputObjectType,
-    GraphQLInterfaceType,
     GraphQLNamedType,
-    GraphQLObjectType,
     GraphQLScalarType,
     GraphQLSchema,
     InlineFragmentNode,
@@ -20,6 +18,8 @@ from graphql import (
     print_ast,
     type_from_ast,
 )
+
+from turms.schema_lookup import get_field_def
 
 
 class ReferenceRegistry:
@@ -68,8 +68,9 @@ def _find_in_selections(
         elif isinstance(selection, FieldNode):
             if selection.name.value == "__typename":
                 continue
-            assert isinstance(type, (GraphQLObjectType, GraphQLInterfaceType)), type
-            answer = get_named_type(type.fields[selection.name.value].type)
+            definition = type and get_field_def(schema, type, selection)
+            assert definition, f"{type} has no field '{selection.name.value}'"
+            answer = get_named_type(definition.type)
             if isinstance(answer, GraphQLScalarType):
                 registry.register_scalar(answer.name)
             elif isinstance(answer, GraphQLEnumType):

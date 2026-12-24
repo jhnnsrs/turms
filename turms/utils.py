@@ -19,7 +19,6 @@ from graphql import (
     GraphQLOutputType,
     GraphQLScalarType,
     GraphQLSchema,
-    InlineFragmentNode,
     IntValueNode,
     ListTypeNode,
     ListValueNode,
@@ -28,7 +27,6 @@ from graphql import (
     NullValueNode,
     ObjectValueNode,
     OperationDefinitionNode,
-    SelectionNode,
     SelectionSetNode,
     StringValueNode,
     TypeNode,
@@ -91,13 +89,6 @@ def merge_bases_sequences(
     return merged  # type: ignore
 
 
-def target_from_node(node: FieldNode) -> str:
-    """Extacts the field name from a FieldNode. If alias is present, it will be used instead of the name"""
-    return (
-        node.alias.value if hasattr(node, "alias") and node.alias else node.name.value
-    )
-
-
 def capitalize_first(name: str) -> str:
     """Upper-case the first character, leaving the rest alone.
 
@@ -107,63 +98,6 @@ def capitalize_first(name: str) -> str:
     if not name:
         return name
     return name[0].upper() + name[1:]
-
-
-def field_is_conditional(node: FieldNode | InlineFragmentNode) -> bool:
-    """Whether ``@skip`` / ``@include`` can make this selection absent.
-
-    Accepts a field or an inline fragment: a directive on the fragment applies
-    to every field inside it.
-
-    A conditionally-included field must be generated as ``Optional[...] = None``
-    regardless of the schema's nullability: when the directive excludes it, the
-    server simply omits the key and a required field would fail validation.
-
-    Literal conditions that can never exclude the field (``@skip(if: false)``,
-    ``@include(if: true)``) are recognised so they do not widen the type
-    needlessly.
-    """
-    for directive in node.directives or ():
-        name = directive.name.value
-        if name not in ("skip", "include"):
-            continue
-
-        condition = next(
-            (arg.value for arg in directive.arguments or () if arg.name.value == "if"),
-            None,
-        )
-        if isinstance(condition, BooleanValueNode):
-            always_present = (
-                condition.value is False if name == "skip" else condition.value is True
-            )
-            if always_present:
-                continue
-
-        return True
-
-    return False
-
-
-def non_typename_fields(
-    node: FieldNode
-    | FragmentDefinitionNode
-    | InlineFragmentNode
-    | OperationDefinitionNode,
-) -> list[SelectionNode]:
-    """Returns all selections on a node that are not __typename.
-
-    ``__typename`` is re-emitted separately as a ``Literal`` discriminator
-    (see ``generate_typename_field``), so it must never reach the ordinary
-    field path -- as a class attribute the leading double underscore would be
-    name-mangled and silently dropped by pydantic.
-    """
-    if not node.selection_set:
-        return []
-    return [
-        field
-        for field in node.selection_set.selections
-        if not (isinstance(field, FieldNode) and field.name.value == "__typename")
-    ]
 
 
 @lru_cache(maxsize=1)

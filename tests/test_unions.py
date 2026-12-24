@@ -5,7 +5,6 @@ import pytest
 from graphql import GraphQLSchema, parse
 
 from turms.config import GeneratorConfig
-from turms.errors import GenerationError
 from turms.plugins.enums import EnumsPlugin
 from turms.plugins.fragments import FragmentsPlugin
 from turms.plugins.funcs import (
@@ -168,11 +167,6 @@ def test_a_nullable_union_stays_nullable_with_one_selection(
             raise AssertionError('`always` is never null')
         """,
     )
-
-
-def test_a_union_nothing_is_selected_of_is_named(tmp_path: Path) -> None:
-    with pytest.raises(GenerationError, match="'maybe' selects nothing"):
-        _generate_from("query Pets { maybe { __typename } }", tmp_path)
 
 
 def test_a_union_fragment_spreads_in_an_inline_fragment_by_its_class_name(

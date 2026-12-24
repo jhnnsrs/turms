@@ -2,14 +2,13 @@
 that annotation names."""
 
 import ast
-from collections.abc import Iterator, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 
 from graphql import GraphQLSchema
 from graphql.language.ast import (
     FieldNode,
     FragmentSpreadNode,
-    InlineFragmentNode,
     SelectionNode,
 )
 from graphql.type.definition import (
@@ -17,6 +16,7 @@ from graphql.type.definition import (
     GraphQLField,
     GraphQLInterfaceType,
     GraphQLList,
+    GraphQLNamedType,
     GraphQLNonNull,
     GraphQLObjectType,
     GraphQLScalarType,
@@ -29,19 +29,25 @@ from turms.config import GeneratorConfig, GraphQLTypes
 from turms.errors import GenerationError
 from turms.registry import ClassRegistry
 from turms.schema_lookup import get_field_def
+from turms.selections import (
+    Collected,
+    applied,
+    field_is_conditional,
+    grouped,
+    merged,
+    non_typename_fields,
+    target_from_node,
+)
 from turms.utils import (
     annotate_field_metadata,
     capitalize_first,
     compose_field_documentation,
-    field_is_conditional,
     generate_generic_typename_field,
     generate_pydantic_config,
     generate_typename_field,
     get_additional_bases_for_type,
     get_interface_bases,
     get_object_bases,
-    non_typename_fields,
-    target_from_node,
 )
 
 
@@ -78,12 +84,19 @@ def _annotation(
         return scope.registry.reference_enum(type.name, parent)
     if isinstance(type, GraphQLList):
         return _list_annotation(node, parent, type, scope)
-    if isinstance(type, GraphQLObjectType):
-        return _object_annotation(node, parent, type, scope)
-    if isinstance(type, GraphQLInterfaceType):
-        return _interface_annotation(node, parent, type, scope)
     if isinstance(type, GraphQLUnionType):
         return _union_annotation(node, parent, type, scope)
+    if isinstance(type, (GraphQLObjectType, GraphQLInterfaceType)):
+        name = f"{parent}{capitalize_first(target_from_node(node))}"
+        name, known = scope.registry.claim_class(name, node, type)
+        if known is None:
+            known = (
+                _object_annotation(node, name, type, scope)
+                if isinstance(type, GraphQLObjectType)
+                else _interface_annotation(node, name, type, scope)
+            )
+            scope.registry.remember_class(name, known)
+        return known
     raise NotImplementedError(f"No annotation for a {type!r} ('{node.name.value}')")
 
 
@@ -97,87 +110,50 @@ def _list_annotation(
     return nodes.list_of(item, scope.registry)
 
 
-def type_condition(fragment: InlineFragmentNode) -> str:
-    """The ``X`` of ``... on X { }``."""
-    if fragment.type_condition is None:
-        raise GenerationError(
-            "An inline fragment on an interface or a union has to name a type: "
-            "'... on X { }'."
-        )
-    return fragment.type_condition.name.value
+def spread_class(name: str, type: GraphQLType, registry: ClassRegistry) -> str:
+    """The class of a fragment for ``type``: one on an interface or a union has a class
+    for each type."""
+    classes = registry.interfacefragments_impl_map.get(
+        name
+    ) or registry.unionfragment_members_map.get(name, {})
+    return classes.get(str(type)) or registry.inherit_fragment(name)
 
 
-def _nested_inline_fragment(outer: InlineFragmentNode) -> GenerationError:
-    on = f" on {outer.type_condition.name.value}" if outer.type_condition else ""
-    return GenerationError(
-        f"Nested inline fragments are not supported (inside '...{on}'). Please "
-        "flatten them or use a named fragment."
-    )
-
-
-def _ungrouped(
-    selections: Sequence[SelectionNode],
-) -> Iterator[tuple[SelectionNode, bool]]:
-    """The selections, those of an inline fragment in its place, and whether that
-    fragment is conditional.
-
-    For a concrete type, where an inline fragment only groups fields (mostly to
-    @skip or @include them together).
-    """
-    for selection in selections:
-        if not isinstance(selection, InlineFragmentNode):
-            yield selection, False
-            continue
-        for inner in non_typename_fields(selection):
-            if isinstance(inner, InlineFragmentNode):
-                raise _nested_inline_fragment(selection)
-            yield inner, field_is_conditional(selection)
+def generate_fields(
+    fields: Iterable[FieldNode], type: GraphQLNamedType, parent: str, scope: Scope
+) -> list[ast.stmt]:
+    """What is selected of ``type``, as fields of the class ``parent``."""
+    body: list[ast.stmt] = []
+    for selection in fields:
+        definition = get_field_def(scope.schema, type, selection)
+        if not definition:
+            raise GenerationError(
+                f"Field {selection.name.value} not found in type {type.name}"
+            )
+        body += type_field_node(selection, parent, definition, scope)
+    return body
 
 
 def _object_annotation(
-    node: FieldNode, parent: str, type: GraphQLObjectType, scope: Scope
+    node: FieldNode, class_name: str, type: GraphQLObjectType, scope: Scope
 ) -> ast.expr:
     registry, config = scope.registry, scope.config
-    class_name = f"{parent}{capitalize_first(target_from_node(node))}"
     selections = non_typename_fields(node)
+    composed = registry.fragments(scope.schema).compose(selections, type)
+
+    if len(selections) == 1 and composed.spreads and not composed.fields:
+        # The fragment alone: its class is the annotation
+        return nodes.ref(spread_class(composed.spreads[0], type, registry))
 
     body: list[ast.stmt] = [
         *registry.describe_once(type),
         generate_typename_field(type.name, registry, config),
+        *generate_fields(composed.fields, type, class_name, scope),
+        *generate_pydantic_config(GraphQLTypes.OBJECT, config, registry),
     ]
-
-    if len(selections) == 1 and isinstance(selections[0], FragmentSpreadNode):
-        # The fragment alone: its class is the annotation. One on an interface has a
-        # class for each implementation, and none of its own name.
-        spread = selections[0].name.value
-        implementation = registry.get_interface_fragment_implementation_or_none(
-            spread, type.name
-        )
-        if implementation is not None:
-            return nodes.ref(implementation)
-        return registry.reference_fragment(spread, parent)
-
-    bases: list[ast.Name] = []
-    for selection, conditional in _ungrouped(selections):
-        if isinstance(selection, FragmentSpreadNode):
-            spread = selection.name.value
-            implementation = registry.get_interface_fragment_implementation_or_none(
-                spread, type.name
-            )
-            bases.append(nodes.ref(implementation or registry.inherit_fragment(spread)))
-        elif isinstance(selection, FieldNode):
-            body += type_field_node(
-                selection,
-                class_name,
-                type.fields[selection.name.value],
-                scope,
-                force_optional=conditional,
-            )
-
+    bases = nodes.refs(spread_class(s, type, registry) for s in composed.spreads)
     if not bases:
         bases = get_additional_bases_for_type(type.name, config, registry)
-
-    body += generate_pydantic_config(GraphQLTypes.OBJECT, config, registry)
     scope.tree.append(
         nodes.class_def(
             class_name,
@@ -191,174 +167,109 @@ def _object_annotation(
 def _union_annotation(
     node: FieldNode, parent: str, type: GraphQLUnionType, scope: Scope
 ) -> ast.expr:
-    members: list[str] = []
-    for selection in non_typename_fields(node):
-        if isinstance(selection, FragmentSpreadNode):
-            members.append(scope.registry.inherit_fragment(selection.name.value))
-        elif isinstance(selection, InlineFragmentNode):
-            members.append(_union_member(selection, parent, scope))
+    registry = scope.registry
+    selections = non_typename_fields(node)
+    if len(selections) == 1 and isinstance(selections[0], FragmentSpreadNode):
+        name = selections[0].name.value
+        if registry.get_fragment_type(name) is type:
+            return nodes.ref(registry.inherit_fragment(name))
 
-    if not members:
-        raise GenerationError(
-            f"Field '{node.name.value}' selects nothing of the union "
-            f"'{type.name}'. Please spread a fragment on it."
-        )
-    return nodes.union(nodes.refs(members), scope.registry)
+    # In the order they are selected in, and then those nothing is selected of
+    fragments = registry.fragments(scope.schema)
+    members = [
+        member
+        for selection in selections
+        for member in type.types
+        if fragments.says([selection], member)
+    ]
+    classes = [
+        _union_member(node, member, parent, scope)
+        for member in dict.fromkeys([*members, *type.types])
+    ]
+    return nodes.union(nodes.refs(classes), registry)
 
 
-def _union_member(fragment: InlineFragmentNode, parent: str, scope: Scope) -> str:
-    """Generate the class of ``... on X { }`` in a union, and return its name."""
+def _union_member(
+    node: FieldNode, member: GraphQLObjectType, parent: str, scope: Scope
+) -> str:
+    """Generate the class of a member of a union, and return its name."""
     registry, config = scope.registry, scope.config
-    on_type = type_condition(fragment)
-    class_name = f"{parent}{on_type}InlineFragment"
+    selections = non_typename_fields(node)
+    composed = registry.fragments(scope.schema).compose(selections, member)
+    spreads = [s.name.value for s in selections if isinstance(s, FragmentSpreadNode)]
+    if not composed.fields and composed.spreads in [[name] for name in spreads]:
+        return spread_class(composed.spreads[0], member, registry)
 
-    bases: list[ast.Name] = []
-    body: list[ast.stmt] = []
-    for selection in non_typename_fields(fragment):
-        if isinstance(selection, FragmentSpreadNode):
-            bases.append(nodes.ref(registry.inherit_fragment(selection.name.value)))
-        elif isinstance(selection, FieldNode):
-            member = scope.schema.get_type(on_type)
-            if not isinstance(member, GraphQLObjectType):
-                raise NotImplementedError(
-                    "Inline fragments on non-object types are not supported. Please "
-                    f"use a union type instead of {class_name}"
-                )
-            body += type_field_node(
-                selection,
-                class_name,
-                member.fields[selection.name.value],
-                scope,
-                force_optional=field_is_conditional(fragment),
-            )
-
+    class_name, known = registry.claim_class(
+        f"{parent}{member.name}InlineFragment", node, member
+    )
+    if known is not None:
+        return class_name
+    registry.remember_class(class_name, nodes.ref(class_name))
+    body = generate_fields(composed.fields, member, class_name, scope)
+    bases = nodes.refs(spread_class(s, member, registry) for s in composed.spreads)
     if not bases:
         # a fragment it spreads brings both of these
-        body.insert(0, generate_typename_field(on_type, registry, config))
-        bases = get_additional_bases_for_type(on_type, config, registry)
+        body.insert(0, generate_typename_field(member.name, registry, config))
+        bases = get_additional_bases_for_type(member.name, config, registry)
 
     body += generate_pydantic_config(GraphQLTypes.FRAGMENT, config, registry)
     scope.tree.append(
         nodes.class_def(
             class_name,
             [*bases, *get_object_bases(config, registry)],
-            registry.class_fields_for(on_type, body),
+            registry.class_fields_for(member.name, body),
         )
     )
     return class_name
 
 
-@dataclass
-class InterfaceSelection:
-    """What is selected of an interface: of every implementation, and of one alone."""
-
-    shared: list[ast.stmt] = field(default_factory=list)
-    """The fields of the interface itself."""
-    bases: dict[str, list[str]] = field(default_factory=dict)
-    """By implementation, the classes of the fragments spread on it."""
-    fields: dict[str, list[ast.stmt]] = field(default_factory=dict)
-    """By implementation, the fields an inline fragment selects of it."""
-
-    def add_base(self, implementation: str, name: str) -> None:
-        self.bases.setdefault(implementation, []).append(name)
-
-
-def select_of_interface(
-    selections: Sequence[SelectionNode],
-    type: GraphQLInterfaceType,
-    parent: str,
-    scope: Scope,
-) -> InterfaceSelection:
-    """Sort what is selected of an interface by who answers it."""
-    registry = scope.registry
-    selected = InterfaceSelection()
-    for selection in selections:
-        if isinstance(selection, FragmentSpreadNode):
-            spread = selection.name.value
-            implementations = registry.interfacefragments_impl_map.get(spread)
-            if implementations is None:
-                on_type = registry.get_fragment_type(spread)
-                implementations = {on_type.name: registry.inherit_fragment(spread)}
-            for implementation, name in implementations.items():
-                selected.add_base(implementation, name)
-
-        elif isinstance(selection, FieldNode):
-            definition = type.fields[selection.name.value]
-            selected.shared += type_field_node(selection, parent, definition, scope)
-
-        elif isinstance(selection, InlineFragmentNode):
-            _select_of_implementation(selection, parent, scope, selected)
-    return selected
-
-
-def _select_of_implementation(
-    fragment: InlineFragmentNode,
-    parent: str,
-    scope: Scope,
-    selected: InterfaceSelection,
-) -> None:
-    """Add what ``... on X { }`` selects: it says something of ``X`` alone."""
-    registry = scope.registry
-    on_type = type_condition(fragment)
-    fields = selected.fields.setdefault(on_type, [])
-    for selection in non_typename_fields(fragment):
-        if isinstance(selection, FragmentSpreadNode):
-            spread = selection.name.value
-            implementations = registry.interfacefragments_impl_map.get(spread)
-            if implementations is None:
-                selected.add_base(on_type, registry.inherit_fragment(spread))
-            elif on_type in implementations:
-                selected.add_base(on_type, implementations[on_type])
-            else:
-                raise GenerationError(
-                    f"Fragment '{spread}' spread inside '... on {on_type}' has no "
-                    f"implementation for {on_type}. Known: {sorted(implementations)}."
-                )
-
-        elif isinstance(selection, InlineFragmentNode):
-            raise _nested_inline_fragment(fragment)
-
-        elif isinstance(selection, FieldNode):
-            graphql_type = scope.schema.get_type(on_type)
-            definition = graphql_type and get_field_def(
-                scope.schema, graphql_type, selection
-            )
-            if not definition:
-                raise GenerationError(
-                    f"Field {selection.name.value} not found in type {on_type}"
-                )
-            fields += type_field_node(
-                selection,
-                parent,
-                definition,
-                scope,
-                force_optional=field_is_conditional(fragment),
-            )
+def shared_fields(
+    selections: Sequence[SelectionNode], type: GraphQLInterfaceType, scope: Scope
+) -> Collected:
+    """What is selected of the interface itself, and so of every implementation."""
+    return grouped(applied(selections, type, scope.schema))
 
 
 def generate_implementations(
     type: GraphQLInterfaceType,
     prefix: str,
     base: str,
-    selected: InterfaceSelection,
+    parent: str,
+    selections: Sequence[SelectionNode],
     scope: Scope,
 ) -> dict[str, str]:
-    """Generate a class for each implementation; their names, by type."""
+    """Generate a class for each implementation; their names, by type.
+
+    Args:
+        type: The interface
+        prefix: What the name of each class starts with
+        base: The class with what every implementation answers
+        parent: What the names of the classes their fields need start with
+        selections: What is selected of the interface
+        scope: Where the classes are added
+    """
     registry, config = scope.registry, scope.config
+    fragments = registry.fragments(scope.schema)
+    shared = shared_fields(selections, type, scope)
     names: dict[str, str] = {}
     for implementation in scope.schema.get_implementations(type).objects:
         on_type = implementation.name
         names[on_type] = f"{prefix}{on_type}"
+        composed = fragments.compose(selections, implementation, shared)
         body = [
             *registry.describe_once(implementation),
             generate_typename_field(on_type, registry, config),
-            *selected.fields.get(on_type, ()),
+            *generate_fields(composed.fields, implementation, parent, scope),
         ]
         scope.tree.append(
             nodes.class_def(
                 names[on_type],
                 [
-                    *nodes.refs(selected.bases.get(on_type, ())),
+                    *nodes.refs(
+                        spread_class(spread, implementation, registry)
+                        for spread in composed.spreads
+                    ),
                     nodes.ref(base),
                     *get_additional_bases_for_type(on_type, config, registry),
                     *get_interface_bases(config, registry),
@@ -370,25 +281,18 @@ def generate_implementations(
 
 
 def _interface_annotation(
-    node: FieldNode, parent: str, type: GraphQLInterfaceType, scope: Scope
+    node: FieldNode, name: str, type: GraphQLInterfaceType, scope: Scope
 ) -> ast.expr:
     registry, config = scope.registry, scope.config
     selections = non_typename_fields(node)
-    for selection in selections:
-        if isinstance(selection, InlineFragmentNode):
-            on_type = type_condition(selection)
-            if not isinstance(scope.schema.get_type(on_type), GraphQLObjectType):
-                raise ValueError(f"Type {on_type} is not an object type")
-
-    name = f"{parent}{capitalize_first(target_from_node(node))}"
     description = registry.describe_once(type)
-    selected = select_of_interface(selections, type, name, scope)
+    shared = [merged(same) for same in shared_fields(selections, type, scope).values()]
 
     # What every implementation answers. Only they are ever built.
     base = f"{name}Base"
     body = [
         *description,
-        *selected.shared,
+        *generate_fields(shared, type, name, scope),
         *generate_pydantic_config(GraphQLTypes.FRAGMENT, config, registry),
     ]
     scope.tree.append(
@@ -401,14 +305,17 @@ def _interface_annotation(
             registry.class_fields_for(type.name, body or [ast.Pass()]),
         )
     )
-    members = generate_implementations(type, base, base, selected, scope)
+    members = generate_implementations(type, base, base, name, selections, scope)
 
-    registry.register_import("typing.Annotated")
-    annotation = nodes.subscript(
-        "Annotated",
-        nodes.union(nodes.refs(members.values()), registry),
-        nodes.call("Field", keywords=[nodes.keyword("discriminator", "typename")]),
-    )
+    annotation: ast.expr = nodes.ref(base)
+    if members:
+        registry.register_import("typing.Annotated")
+        registry.register_import("pydantic.Field")
+        annotation = nodes.subscript(
+            "Annotated",
+            nodes.union(nodes.refs(members.values()), registry),
+            nodes.call("Field", keywords=[nodes.keyword("discriminator", "typename")]),
+        )
     if not config.create_catchall:
         return annotation
 
@@ -427,6 +334,8 @@ def _interface_annotation(
             ],
         )
     )
+    if not members:
+        return nodes.ref(catch_all)
     return nodes.union([annotation, nodes.ref(catch_all)], registry)
 
 
@@ -438,18 +347,13 @@ def catch_bases_of_spreads(
     A member the schema did not know when the code was generated still answers what
     is selected of the interface itself, so its catch-all has those fields too.
     """
-    bases: list[ast.Name] = []
-    for node in selections:
-        if not isinstance(node, FragmentSpreadNode):
-            continue
-        on_type = scope.registry.get_fragment_type(node.name.value)
-        if on_type is type or (
-            isinstance(on_type, GraphQLInterfaceType)
-            and scope.schema.is_sub_type(on_type, type)
-        ):
-            name = scope.registry.style_fragment_class(node.name.value)
-            bases.append(nodes.ref(f"{name}Catch"))
-    return bases
+    registry = scope.registry
+    composed = registry.fragments(scope.schema).compose(selections, type)
+    return [
+        nodes.ref(f"{registry.inherit_fragment(name)}Catch")
+        for name in composed.spreads
+        if isinstance(registry.get_fragment_type(name), GraphQLInterfaceType)
+    ]
 
 
 def type_field_node(
@@ -457,7 +361,6 @@ def type_field_node(
     parent: str,
     definition: GraphQLField,
     scope: Scope,
-    force_optional: bool = False,
 ) -> list[ast.AnnAssign | ast.Expr]:
     """A selected field of the class ``parent``, with its documentation after it.
 
@@ -466,7 +369,6 @@ def type_field_node(
         parent: The class it belongs to, which prefixes the classes it needs
         definition: The field in the schema
         scope: Where the classes it needs are added
-        force_optional: The inline fragment around it is skipped or included
     """
     registry = scope.registry
     target = target_from_node(node)
@@ -474,9 +376,7 @@ def type_field_node(
 
     # What @skip and @include leave out is missing, whatever the schema says
     type: GraphQLType = definition.type
-    if isinstance(type, GraphQLNonNull) and (
-        force_optional or field_is_conditional(node)
-    ):
+    if isinstance(type, GraphQLNonNull) and field_is_conditional(node):
         type = type.of_type
 
     keywords: list[ast.keyword] = []
