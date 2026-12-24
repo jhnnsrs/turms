@@ -32,6 +32,7 @@ from graphql.type.definition import (
 from pydantic import BaseModel, Field
 from pydantic_settings import SettingsConfigDict
 
+from turms import nodes
 from turms.config import GeneratorConfig, PythonType
 from turms.errors import GenerationError
 from turms.gql import gql_operation_names
@@ -722,7 +723,7 @@ def get_return_type_annotation(
     client_schema: GraphQLSchema,
     registry: ClassRegistry,
     collapse: bool = True,
-) -> ast.AST:
+) -> ast.expr:
     """Gets the return type annotation for the given operation definition node
 
     Ulized an autocollapse feature to collapse the return type annotation if it is a single fragment,
@@ -966,267 +967,47 @@ def generate_query_doc(
     return ast.Expr(value=ast.Constant(value=description))
 
 
-def genereate_async_call(
+def _only_field(o: OperationDefinitionNode, registry: ClassRegistry) -> str:
+    """The attribute the result of a collapsed operation is read from."""
+    selection = o.selection_set.selections[0]
+    assert isinstance(selection, FieldNode), "An operation selects fields"
+    return registry.generate_node_name(target_from_node(selection))
+
+
+def generate_call(
     definition: FunctionDefinition,
     o: OperationDefinitionNode,
-    client_schema: GraphQLSchema,
-    config: GeneratorConfig,
     plugin_config: OperationFuncsConfig,
     registry: ClassRegistry,
     collapse: bool = False,
-) -> ast.Return:
+) -> ast.stmt:
+    """The statement that runs the operation: a return, or a loop over a subscription."""
     registry.register_import(definition.use)
 
-    if not collapse:
+    def result(value: ast.expr) -> ast.expr:
+        if not collapse:
+            return value
+        return ast.Attribute(value=value, attr=_only_field(o, registry), ctx=ast.Load())
+
+    call = nodes.call(
+        definition.use,
+        *generate_passing_extra_args_for_onode(definition, plugin_config),
+        generate_document_arg(o, registry),
+        nodes.ref("variables"),
+        keywords=generate_passing_extra_kwargs_for_onode(definition, plugin_config),
+    )
+    if definition.type != OperationType.SUBSCRIPTION:
         return ast.Return(
-            value=ast.Await(
-                value=ast.Call(
-                    func=ast.Name(
-                        id=definition.use.split(".")[-1],
-                        ctx=ast.Load(),
-                    ),
-                    keywords=generate_passing_extra_kwargs_for_onode(
-                        definition, plugin_config
-                    ),
-                    args=generate_passing_extra_args_for_onode(
-                        definition, plugin_config
-                    )
-                    + [
-                        generate_document_arg(o, registry),
-                        ast.Name(id="variables", ctx=ast.Load()),
-                    ],
-                )
-            )
-        )
-    else:
-        correct_attr = (
-            o.selection_set.selections[0].alias.value
-            if o.selection_set.selections[0].alias
-            else o.selection_set.selections[0].name.value
+            value=result(ast.Await(value=call) if definition.is_async else call)
         )
 
-        return ast.Return(
-            value=ast.Attribute(
-                value=ast.Await(
-                    value=ast.Call(
-                        func=ast.Name(
-                            id=definition.use.split(".")[-1],
-                            ctx=ast.Load(),
-                        ),
-                        keywords=generate_passing_extra_kwargs_for_onode(
-                            definition, plugin_config
-                        ),
-                        args=generate_passing_extra_args_for_onode(
-                            definition, plugin_config
-                        )
-                        + [
-                            generate_document_arg(o, registry),
-                            ast.Name(id="variables", ctx=ast.Load()),
-                        ],
-                    )
-                ),
-                attr=registry.generate_node_name(correct_attr),
-                ctx=ast.Load(),
-            )
-        )
-
-
-def genereate_sync_call(
-    definition: FunctionDefinition,
-    o: OperationDefinitionNode,
-    client_schema: GraphQLSchema,
-    config: GeneratorConfig,
-    plugin_config: OperationFuncsConfig,
-    registry: ClassRegistry,
-    collapse: bool = False,
-) -> ast.Return:
-    registry.register_import(definition.use)
-    if not collapse:
-        return ast.Return(
-            value=ast.Call(
-                func=ast.Name(
-                    id=definition.use.split(".")[-1],
-                    ctx=ast.Load(),
-                ),
-                keywords=generate_passing_extra_kwargs_for_onode(
-                    definition, plugin_config
-                ),
-                args=generate_passing_extra_args_for_onode(definition, plugin_config)
-                + [
-                    generate_document_arg(o, registry),
-                    ast.Name(id="variables", ctx=ast.Load()),
-                ],
-            )
-        )
-    else:
-        correct_attr = (
-            o.selection_set.selections[0].alias.value
-            if o.selection_set.selections[0].alias
-            else o.selection_set.selections[0].name.value
-        )
-
-        return ast.Return(
-            value=ast.Attribute(
-                value=ast.Call(
-                    func=ast.Name(
-                        id=definition.use.split(".")[-1],
-                        ctx=ast.Load(),
-                    ),
-                    keywords=generate_passing_extra_kwargs_for_onode(
-                        definition, plugin_config
-                    ),
-                    args=generate_passing_extra_args_for_onode(
-                        definition, plugin_config
-                    )
-                    + [
-                        generate_document_arg(o, registry),
-                        ast.Name(id="variables", ctx=ast.Load()),
-                    ],
-                ),
-                attr=registry.generate_node_name(correct_attr),
-                ctx=ast.Load(),
-            )
-        )
-
-
-def genereate_async_iterator(
-    definition: FunctionDefinition,
-    o: OperationDefinitionNode,
-    client_schema: GraphQLSchema,
-    config: GeneratorConfig,
-    plugin_config: OperationFuncsConfig,
-    registry: ClassRegistry,
-    collapse: bool = False,
-) -> ast.AsyncFor:
-    registry.register_import(definition.use)
-    if not collapse:
-        return ast.AsyncFor(
-            target=ast.Name(id="event", ctx=ast.Store()),
-            iter=ast.Call(
-                func=ast.Name(
-                    id=definition.use.split(".")[-1],
-                    ctx=ast.Load(),
-                ),
-                keywords=generate_passing_extra_kwargs_for_onode(
-                    definition, plugin_config
-                ),
-                args=generate_passing_extra_args_for_onode(definition, plugin_config)
-                + [
-                    generate_document_arg(o, registry),
-                    ast.Name(id="variables", ctx=ast.Load()),
-                ],
-            ),
-            body=[
-                ast.Expr(value=ast.Yield(value=ast.Name(id="event", ctx=ast.Load()))),
-            ],
-            orelse=[],
-        )
-    else:
-        correct_attr = (
-            o.selection_set.selections[0].alias.value
-            if o.selection_set.selections[0].alias
-            else o.selection_set.selections[0].name.value
-        )
-
-        return ast.AsyncFor(
-            target=ast.Name(id="event", ctx=ast.Store()),
-            iter=ast.Call(
-                func=ast.Name(
-                    id=definition.use.split(".")[-1],
-                    ctx=ast.Load(),
-                ),
-                keywords=generate_passing_extra_kwargs_for_onode(
-                    definition, plugin_config
-                ),
-                args=generate_passing_extra_args_for_onode(definition, plugin_config)
-                + [
-                    generate_document_arg(o, registry),
-                    ast.Name(id="variables", ctx=ast.Load()),
-                ],
-            ),
-            body=[
-                ast.Expr(
-                    value=ast.Yield(
-                        value=ast.Attribute(
-                            value=ast.Name(id="event", ctx=ast.Load()),
-                            ctx=ast.Load(),
-                            attr=registry.generate_node_name(correct_attr),
-                        )
-                    )
-                ),
-            ],
-            orelse=[],
-        )
-
-
-def genereate_sync_iterator(
-    definition: FunctionDefinition,
-    o: OperationDefinitionNode,
-    client_schema: GraphQLSchema,
-    config: GeneratorConfig,
-    plugin_config: OperationFuncsConfig,
-    registry: ClassRegistry,
-    collapse: bool = False,
-) -> ast.For:
-    registry.register_import(definition.use)
-    if not collapse:
-        return ast.For(
-            target=ast.Name(id="event", ctx=ast.Store()),
-            iter=ast.Call(
-                func=ast.Name(
-                    id=definition.use.split(".")[-1],
-                    ctx=ast.Load(),
-                ),
-                keywords=generate_passing_extra_kwargs_for_onode(
-                    definition, plugin_config
-                ),
-                args=generate_passing_extra_args_for_onode(definition, plugin_config)
-                + [
-                    generate_document_arg(o, registry),
-                    ast.Name(id="variables", ctx=ast.Load()),
-                ],
-            ),
-            body=[
-                ast.Expr(value=ast.Yield(value=ast.Name(id="event", ctx=ast.Load()))),
-            ],
-            orelse=[],
-        )
-    else:
-        correct_attr = (
-            o.selection_set.selections[0].alias.value
-            if o.selection_set.selections[0].alias
-            else o.selection_set.selections[0].name.value
-        )
-
-        return ast.For(
-            target=ast.Name(id="event", ctx=ast.Store()),
-            iter=ast.Call(
-                func=ast.Name(
-                    id=definition.use.split(".")[-1],
-                    ctx=ast.Load(),
-                ),
-                keywords=generate_passing_extra_kwargs_for_onode(
-                    definition, plugin_config
-                ),
-                args=generate_passing_extra_args_for_onode(definition, plugin_config)
-                + [
-                    generate_document_arg(o, registry),
-                    ast.Name(id="variables", ctx=ast.Load()),
-                ],
-            ),
-            body=[
-                ast.Expr(
-                    value=ast.Yield(
-                        value=ast.Attribute(
-                            value=ast.Name(id="event", ctx=ast.Load()),
-                            ctx=ast.Load(),
-                            attr=registry.generate_node_name(correct_attr),
-                        )
-                    )
-                ),
-            ],
-            orelse=[],
-        )
+    loop = ast.AsyncFor if definition.is_async else ast.For
+    return loop(
+        target=ast.Name(id="event", ctx=ast.Store()),
+        iter=call,
+        body=[ast.Expr(value=ast.Yield(value=result(nodes.ref("event"))))],
+        orelse=[],
+    )
 
 
 def is_collapsable(o: OperationDefinitionNode) -> bool:
@@ -1242,116 +1023,29 @@ def generate_operation_func(
     plugin_config: OperationFuncsConfig,
     registry: ClassRegistry,
 ) -> list[ast.stmt]:
-    tree = []
-
     collapse = plugin_config.collapse_lonely and is_collapsable(o)
 
-    return_type = get_return_type_annotation(
-        o, client_schema, registry, collapse=collapse
-    )
+    returns = get_return_type_annotation(o, client_schema, registry, collapse=collapse)
+    body: list[ast.stmt] = [
+        generate_query_doc(
+            definition, o, client_schema, config, plugin_config, registry, collapse
+        ),
+        *generate_variable_assignments(o, plugin_config, registry, client_schema),
+        generate_call(definition, o, plugin_config, registry, collapse),
+    ]
+    if definition.type == OperationType.SUBSCRIPTION:
+        iterator = "AsyncIterator" if definition.is_async else "Iterator"
+        registry.register_import(f"collections.abc.{iterator}")
+        returns = nodes.subscript(iterator, returns)
 
-    doc = generate_query_doc(
-        definition, o, client_schema, config, plugin_config, registry, collapse
+    args = generate_parameters(
+        definition, o, config, plugin_config, registry, client_schema
     )
-
-    var_assignments = generate_variable_assignments(
-        o, plugin_config, registry, client_schema
-    )
-
     if definition.is_async:
-        if o.operation == OperationType.SUBSCRIPTION:
-            registry.register_import("collections.abc.AsyncIterator")
-
-        tree.append(
-            ast.AsyncFunctionDef(
-                name=generate_async_func_name(o, plugin_config, config, registry),
-                args=generate_parameters(
-                    definition, o, config, plugin_config, registry, client_schema
-                ),
-                body=[
-                    doc,
-                    *var_assignments,
-                    (
-                        genereate_async_call(
-                            definition,
-                            o,
-                            client_schema,
-                            config,
-                            plugin_config,
-                            registry,
-                            collapse,
-                        )
-                        if definition.type != OperationType.SUBSCRIPTION
-                        else genereate_async_iterator(
-                            definition,
-                            o,
-                            client_schema,
-                            config,
-                            plugin_config,
-                            registry,
-                            collapse,
-                        )
-                    ),
-                ],
-                decorator_list=[],
-                returns=(
-                    return_type
-                    if definition.type != OperationType.SUBSCRIPTION
-                    else ast.Subscript(
-                        value=ast.Name(id="AsyncIterator", ctx=ast.Load()),
-                        slice=return_type,
-                    )
-                ),
-            )
-        )
-
-    if not definition.is_async:
-        if o.operation == OperationType.SUBSCRIPTION:
-            registry.register_import("collections.abc.Iterator")
-
-        tree.append(
-            ast.FunctionDef(
-                name=generate_sync_func_name(o, plugin_config, config, registry),
-                args=generate_parameters(
-                    definition, o, config, plugin_config, registry, client_schema
-                ),
-                body=[
-                    doc,
-                    *var_assignments,
-                    (
-                        genereate_sync_call(
-                            definition,
-                            o,
-                            client_schema,
-                            config,
-                            plugin_config,
-                            registry,
-                            collapse,
-                        )
-                        if definition.type != OperationType.SUBSCRIPTION
-                        else genereate_sync_iterator(
-                            definition,
-                            o,
-                            client_schema,
-                            config,
-                            plugin_config,
-                            registry,
-                            collapse,
-                        )
-                    ),
-                ],
-                decorator_list=[],
-                returns=(
-                    return_type
-                    if definition.type != OperationType.SUBSCRIPTION
-                    else ast.Subscript(
-                        value=ast.Name(id="Iterator", ctx=ast.Load()), slice=return_type
-                    )
-                ),
-            )
-        )
-
-    return tree
+        name = generate_async_func_name(o, plugin_config, config, registry)
+        return [ast.AsyncFunctionDef(name, args, body, [], returns, type_params=[])]
+    name = generate_sync_func_name(o, plugin_config, config, registry)
+    return [ast.FunctionDef(name, args, body, [], returns, type_params=[])]
 
 
 class FuncsPlugin(Plugin):

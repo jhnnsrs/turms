@@ -1,8 +1,8 @@
 import ast
 import re
 import textwrap
-from collections.abc import Collection
-from dataclasses import dataclass
+from collections.abc import Collection, Iterable
+from dataclasses import dataclass, field
 from keyword import iskeyword
 from typing import ClassVar
 
@@ -13,6 +13,7 @@ from graphql import (
     GraphQLNonNull,
     GraphQLScalarType,
     GraphQLSchema,
+    StringValueNode,
     Undefined,
 )
 from graphql.type.definition import (
@@ -21,11 +22,15 @@ from graphql.type.definition import (
 from pydantic import Field, model_validator
 from pydantic_settings import SettingsConfigDict
 
+from turms import nodes
 from turms.config import GeneratorConfig, GraphQLTypes, PythonType
 from turms.errors import GenerationError
 from turms.plugins.base import Plugin, PluginConfig, rename_deprecated_keys
 from turms.plugins.funcs import generate_input_annotation as generate_param_annotation
-from turms.referencer import create_reference_registry_from_documents
+from turms.referencer import (
+    ReferenceRegistry,
+    create_reference_registry_from_documents,
+)
 from turms.registry import ClassRegistry
 from turms.schema_lookup import get_default_value
 from turms.split import BY_USE
@@ -97,99 +102,46 @@ class InputsPluginConfig(PluginConfig):
 
 
 def generate_input_annotation(
-    type: GraphQLScalarType | GraphQLEnumType | GraphQLInputObjectType,
+    type: GraphQLInputType,
     parent: str,
     config: GeneratorConfig,
     plugin_config: InputsPluginConfig,
     registry: ClassRegistry,
     is_optional: bool = True,
 ) -> ast.expr:
-    if isinstance(type, GraphQLScalarType):
-        if is_optional:
-            registry.register_import("typing.Optional")
-            return ast.Subscript(
-                value=ast.Name("Optional", ctx=ast.Load()),
-                slice=registry.reference_scalar(type.name),
-            )
-
-        return registry.reference_scalar(type.name)
-
-    if isinstance(type, GraphQLInputObjectType):
-        if is_optional:
-            registry.register_import("typing.Optional")
-            return ast.Subscript(
-                value=ast.Name("Optional", ctx=ast.Load()),
-                slice=registry.reference_inputtype(type.name, parent),
-                ctx=ast.Load(),
-            )
-        return registry.reference_inputtype(type.name, parent)
-
-    if isinstance(type, GraphQLEnumType):
-        if is_optional:
-            registry.register_import("typing.Optional")
-            return ast.Subscript(
-                value=ast.Name("Optional", ctx=ast.Load()),
-                slice=registry.reference_enum(
-                    type.name, parent, allow_forward=not config.force_plugin_order
-                ),
-                ctx=ast.Load(),
-            )
-        return registry.reference_enum(
-            type.name, parent, allow_forward=not config.force_plugin_order
-        )
-
     if isinstance(type, GraphQLNonNull):
         return generate_input_annotation(
             type.of_type, parent, config, plugin_config, registry, is_optional=False
         )
 
-    if isinstance(type, GraphQLList):
+    annotation: ast.expr
+    if isinstance(type, GraphQLScalarType):
+        annotation = registry.reference_scalar(type.name)
+    elif isinstance(type, GraphQLInputObjectType):
+        annotation = registry.reference_inputtype(type.name, parent)
+    elif isinstance(type, GraphQLEnumType):
+        annotation = registry.reference_enum(
+            type.name, parent, allow_forward=not config.force_plugin_order
+        )
+    elif isinstance(type, GraphQLList):
+        item = generate_input_annotation(
+            type.of_type, parent, config, plugin_config, registry
+        )
+        freeze = config.freeze
         if (
-            config.freeze.enabled
-            and GraphQLTypes.INPUT in config.freeze.types
-            and config.freeze.convert_list_to_tuple
+            freeze.enabled
+            and GraphQLTypes.INPUT in freeze.types
+            and freeze.convert_list_to_tuple
         ):
             registry.register_import("typing.Tuple")
-
-            def list_builder(x: ast.expr) -> ast.Subscript:
-                return ast.Subscript(
-                    value=ast.Name("Tuple", ctx=ast.Load()),
-                    slice=ast.Tuple(elts=[x, ast.Constant(value=...)], ctx=ast.Load()),
-                    ctx=ast.Load(),
-                )
-
+            annotation = nodes.subscript("Tuple", item, ast.Constant(value=...))
         else:
             registry.register_import("typing.List")
+            annotation = nodes.subscript("List", item)
+    else:
+        raise NotImplementedError(f"Unknown input type {repr(type)}")
 
-            def list_builder(x: ast.expr) -> ast.Subscript:
-                return ast.Subscript(
-                    value=ast.Name("List", ctx=ast.Load()), slice=x, ctx=ast.Load()
-                )
-
-        if is_optional:
-            registry.register_import("typing.Optional")
-            return ast.Subscript(
-                value=ast.Name("Optional", ctx=ast.Load()),
-                slice=list_builder(
-                    generate_input_annotation(
-                        type.of_type,
-                        parent,
-                        config,
-                        plugin_config,
-                        registry,
-                        is_optional=True,
-                    )
-                ),
-                ctx=ast.Load(),
-            )
-
-        return list_builder(
-            generate_input_annotation(
-                type.of_type, parent, config, plugin_config, registry, is_optional=True
-            )
-        )
-
-    raise NotImplementedError(f"Unknown input type {type}")
+    return nodes.optional(annotation, registry) if is_optional else annotation
 
 
 def generate_input_field_annotation(
@@ -208,12 +160,7 @@ def generate_input_field_annotation(
         value_type, parent, config, plugin_config, registry, is_optional=True
     )
     if omittable and isinstance(value_type, GraphQLNonNull):
-        registry.register_import("typing.Optional")
-        annotation = ast.Subscript(
-            value=ast.Name(id="Optional", ctx=ast.Load()),
-            slice=annotation,
-            ctx=ast.Load(),
-        )
+        return nodes.optional(annotation, registry)
     return annotation
 
 
@@ -284,56 +231,37 @@ def generate_typed_init(
     widened = False
 
     for discriminator in discriminators or []:
-        value = ast.Constant(value=discriminator.value)
+        tag = ast.Constant(value=discriminator.value)
         params.append(
             ast.arg(
                 arg=discriminator.discriminator,
-                annotation=ast.Subscript(
-                    value=ast.Name("Literal", ctx=ast.Load()),
-                    slice=value,
-                    ctx=ast.Load(),
-                ),
+                annotation=nodes.subscript("Literal", tag),
             )
         )
-        defaults.append(value)
+        defaults.append(tag)
 
     tags = {d.discriminator for d in discriminators or []}
-    for value_key, field in type.fields.items():
+    for value_key, value in type.fields.items():
         field_name = registry.generate_node_name(value_key)
         if field_name in tags:
             continue
-        omittable = get_default_value(field) is not Undefined or not isinstance(
-            field.type, GraphQLNonNull
+        omittable = get_default_value(value) is not Undefined or not isinstance(
+            value.type, GraphQLNonNull
         )
         annotation = generate_param_annotation(
-            field.type, registry, plugin_config, parent=name
+            value.type, registry, plugin_config, parent=name
         )
         coercible = plugin_config.coercible_fields.get(f"{type.name}.{value_key}")
         if coercible:
             registry.register_import(coercible)
             registry.register_import("typing.Union")
-            annotation = ast.Subscript(
-                value=ast.Name("Union", ctx=ast.Load()),
-                slice=ast.Tuple(
-                    elts=[
-                        annotation,
-                        ast.Name(id=coercible.split(".")[-1], ctx=ast.Load()),
-                    ],
-                    ctx=ast.Load(),
-                ),
-                ctx=ast.Load(),
-            )
-        if omittable and isinstance(field.type, GraphQLNonNull):
-            registry.register_import("typing.Optional")
-            annotation = ast.Subscript(
-                value=ast.Name("Optional", ctx=ast.Load()),
-                slice=annotation,
-                ctx=ast.Load(),
-            )
+            annotation = nodes.subscript("Union", annotation, nodes.ref(coercible))
+        if omittable and isinstance(value.type, GraphQLNonNull):
+            annotation = nodes.optional(annotation, registry)
         exact = generate_input_field_annotation(
-            field.type, name, config, plugin_config, registry, omittable
+            value.type, name, config, plugin_config, registry, omittable
         )
-        widened = widened or ast.dump(annotation) != ast.dump(exact)
+        widened = widened or ast.unparse(annotation) != ast.unparse(exact)
         # A single alias is the only name the checker, and maybe the model, knows.
         param = field_name if config.options.alias_mode == "split" else value_key
         if iskeyword(param) or any(param == taken.arg for taken in params):
@@ -749,152 +677,172 @@ def generate_oneof_direct_union(
     return ast.parse(source).body
 
 
+@dataclass
+class InputUnions:
+    """The ``@unionElementOf`` unions found so far."""
+
+    members: dict[str, list[str]] = field(default_factory=dict)
+    """By union, the classes generated for its members."""
+    discriminators: dict[str, str] = field(default_factory=dict)
+
+    def discriminate(self, union: str, discriminator: str, member: str) -> None:
+        known = self.discriminators.setdefault(union, discriminator)
+        if known != discriminator:
+            raise GenerationError(
+                f"Discriminator mismatch for union '{union}': expected "
+                f"'{known}', got '{discriminator}' on '{member}'."
+            )
+
+    def add(self, union: str, name: str) -> None:
+        members = self.members.setdefault(union, [])
+        if name not in members:
+            members.append(name)
+
+
+def _memberships(
+    type: GraphQLInputObjectType,
+    unions: InputUnions,
+    ref_registry: ReferenceRegistry | None,
+) -> dict[str, Discriminator]:
+    """The unions this input is a member of, and what tells it apart in each.
+
+    ``@unionElementOf`` is repeatable: a member may belong to several unions.
+    """
+    memberships: dict[str, Discriminator] = {}
+    keys: dict[str, str] = {}
+    for directive in (type.ast_node.directives or ()) if type.ast_node else ():
+        if directive.name.value != "unionElementOf":
+            continue
+        args = {
+            arg.name.value: arg.value.value
+            for arg in directive.arguments or ()
+            if isinstance(arg.value, StringValueNode)
+        }
+        union, discriminator, key = map(args.get, ("union", "discriminator", "key"))
+        if union is None or discriminator is None or key is None:
+            raise GenerationError(
+                f"@unionElementOf on '{type.name}' needs 'union', "
+                "'discriminator' and 'key' arguments."
+            )
+        if ref_registry is not None and union not in ref_registry.inputs:
+            continue  # the union is not generated
+        unions.discriminate(union, discriminator, type.name)
+        # One field answers for every union that shares the discriminator's name
+        if keys.setdefault(discriminator, key) != key:
+            raise GenerationError(
+                f"'{type.name}' uses discriminator '{discriminator}' with "
+                f"conflicting keys '{keys[discriminator]}' and '{key}'."
+            )
+        memberships[union] = Discriminator(discriminator=discriminator, value=key)
+    return memberships
+
+
+def _is_external_member(
+    type: GraphQLInputObjectType, memberships: Iterable[str], registry: ClassRegistry
+) -> bool:
+    """Whether another module owns this member, which then has to own its unions too:
+    a union names its members as classes of its own module."""
+    external = registry.external_module_map
+    if type.name in external:
+        generated = [union for union in memberships if union not in external]
+        if generated:
+            raise GenerationError(
+                f"'{type.name}' comes from {external[type.name]} "
+                f"but its union(s) {generated} are generated here. A "
+                "@unionElementOf union and its members must come from the same place."
+            )
+        return True
+
+    elsewhere = [union for union in memberships if union in external]
+    if elsewhere:
+        raise GenerationError(
+            f"'{type.name}' is generated here but its union(s) {elsewhere} "
+            "come from an external module. A @unionElementOf union and its "
+            "members must come from the same place."
+        )
+    return False
+
+
+def _discriminated_union(
+    type: GraphQLInputObjectType,
+    unions: InputUnions,
+    plugin_config: InputsPluginConfig,
+    registry: ClassRegistry,
+) -> ast.Assign:
+    """The alias a ``@unionElementOf`` placeholder is generated as."""
+    registry.refuse_class_fields(
+        type.name,
+        "a @unionElementOf placeholder is generated as a union alias, not a class",
+    )
+    registry.register_import("typing.Annotated")
+    registry.register_import("pydantic.Field")
+    discriminator = nodes.keyword("discriminator", unions.discriminators[type.name])
+    notes: list[ast.expr] = [nodes.call("Field", keywords=[discriminator])]
+    coercion = plugin_config.union_coercions.get(type.name)
+    if coercion:
+        registry.register_import(coercion)
+        registry.register_import("pydantic.BeforeValidator")
+        notes.append(nodes.call("BeforeValidator", nodes.ref(coercion)))
+    members = nodes.union(unions.members[type.name], registry, collapse=False)
+    return nodes.assign(
+        registry.generate_inputtype(type.name),
+        nodes.subscript("Annotated", members, *notes),
+    )
+
+
 def generate_inputs(
     client_schema: GraphQLSchema,
     config: GeneratorConfig,
     plugin_config: InputsPluginConfig,
     registry: ClassRegistry,
 ) -> list[ast.AST]:
-    tree = []
-
-    inputobjects_type = {
+    tree: list[ast.AST] = []
+    inputs = {
         key: value
         for key, value in client_schema.type_map.items()
         if isinstance(value, GraphQLInputObjectType)
     }
 
+    ref_registry = None
     if plugin_config.skip_unreferenced and (config.documents or config.gql_sources):
         ref_registry = create_reference_registry_from_documents(
             client_schema, parse_documents(client_schema, config.documents, config)
         )
-    else:
-        ref_registry = None
 
-    for base in plugin_config.input_bases:
-        registry.register_import(base)
+    def is_skipped(name: str) -> bool:
+        return (ref_registry is not None and name not in ref_registry.inputs) or (
+            plugin_config.skip_underscore and name.startswith("_")
+        )
 
-    union_input_types = {}
-    union_type_discriminators = {}
-    # Member types generated by the unionElementOf pre-pass; the main loop must
-    # not generate them a second time.
-    union_member_types = set()
-
-    for type_key, type in inputobjects_type.items():
-        directives = (type.ast_node.directives or ()) if type.ast_node else ()
-        # unionElementOf is repeatable: a member may belong to several unions.
-        memberships = []
-        for directive in directives:
-            if directive.name.value != "unionElementOf":
-                continue
-            args = {
-                arg.name.value: arg.value.value for arg in directive.arguments or ()
-            }
-            union_type = args.get("union")
-            discriminator = args.get("discriminator")
-            member_key = args.get("key")
-            if union_type is None or discriminator is None or member_key is None:
-                raise GenerationError(
-                    f"@unionElementOf on '{type.name}' needs 'union', "
-                    "'discriminator' and 'key' arguments."
-                )
-            # Skip memberships of unions that won't be generated.
-            if ref_registry is not None and union_type not in ref_registry.inputs:
-                continue
-            if union_type in union_type_discriminators:
-                if union_type_discriminators[union_type] != discriminator:
-                    raise GenerationError(
-                        f"Discriminator mismatch for union '{union_type}': expected "
-                        f"'{union_type_discriminators[union_type]}', got "
-                        f"'{discriminator}' on '{type.name}'."
-                    )
-            else:
-                union_type_discriminators[union_type] = discriminator
-            memberships.append((union_type, discriminator, member_key))
-
+    # The members of unions first: a union names their classes
+    unions = InputUnions()
+    placed: set[str] = set()
+    for key, type in inputs.items():
+        memberships = _memberships(type, unions, ref_registry)
         if not memberships:
             continue
-
-        # One Literal field per distinct discriminator name; all unions sharing
-        # a discriminator name must agree on this member's key.
-        discriminators: dict[str, Discriminator] = {}
-        for _union_type, discriminator, member_key in memberships:
-            existing = discriminators.get(discriminator)
-            if existing is not None and existing.value != member_key:
-                raise GenerationError(
-                    f"'{type.name}' uses discriminator '{discriminator}' with "
-                    f"conflicting keys '{existing.value}' and '{member_key}'."
-                )
-            discriminators[discriminator] = Discriminator(
-                discriminator=discriminator, value=member_key
-            )
-
-        if type_key in registry.external_module_map:
-            # Owned by an external module. Its unions must be too: a generated
-            # union alias names its members as bare classes of this module, and
-            # an external union's members are the external module's classes.
-            generated_unions = [
-                union_type
-                for union_type, _, _ in memberships
-                if union_type not in registry.external_module_map
-            ]
-            if generated_unions:
-                raise GenerationError(
-                    f"'{type.name}' comes from {registry.external_module_map[type_key]} "
-                    f"but its union(s) {generated_unions} are generated here. A "
-                    "@unionElementOf union and its members must come from the same place."
-                )
-            union_member_types.add(type_key)
+        placed.add(key)
+        if _is_external_member(type, memberships, registry):
             continue
-
-        external_unions = [
-            union_type
-            for union_type, _, _ in memberships
-            if union_type in registry.external_module_map
-        ]
-        if external_unions:
-            raise GenerationError(
-                f"'{type.name}' is generated here but its union(s) {external_unions} "
-                "come from an external module. A @unionElementOf union and its "
-                "members must come from the same place."
-            )
-
         name = registry.generate_inputtype(type.name)
-        union_member_types.add(type_key)
-        for union_type, _, _ in memberships:
-            union_input_types.setdefault(union_type, [])
-            if name not in union_input_types[union_type]:
-                union_input_types[union_type].append(name)
+        for union in memberships:
+            unions.add(union, name)
+        by_name = {d.discriminator: d for d in memberships.values()}
         tree.append(
             generate_input_type(
-                name,
-                type,
-                config,
-                plugin_config,
-                registry,
-                type.name,
-                list(discriminators.values()),
+                name, type, config, plugin_config, registry, key, [*by_name.values()]
             )
         )
 
-    check_union_coercions(union_input_types, plugin_config.union_coercions)
+    check_union_coercions(unions.members, plugin_config.union_coercions)
 
-    # Direct oneOf unions reference their member classes at module level (tag
-    # dict + Union), so their emission is deferred until after every input
-    # class has been generated.
-    deferred_oneof_unions = []
+    # A direct oneOf union reads its member classes when it is imported: it goes last
+    pending: list[
+        tuple[str, GraphQLInputObjectType, dict[str, GraphQLInputObjectType]]
+    ] = []
 
-    for key, type in inputobjects_type.items():
-        if key in registry.external_module_map:
-            # Another project owns it; referencing it will import it.
-            continue
-
-        if key in union_member_types:
-            continue
-
-        if ref_registry and key not in ref_registry.inputs:
-            continue
-
-        if plugin_config.skip_underscore and key.startswith("_"):  # pragma: no cover
+    for key, type in inputs.items():
+        if key in registry.external_module_map or key in placed or is_skipped(key):
             continue
 
         if is_oneof_input_type(type):
@@ -904,190 +852,22 @@ def generate_inputs(
             )
             validate_oneof_input_type(type)
             members = get_oneof_member_map(type)
-            if members is not None and any(
-                (ref_registry and member.name not in ref_registry.inputs)
-                or (plugin_config.skip_underscore and member.name.startswith("_"))
-                for member in members.values()
-            ):
-                # A member will not be generated into this module, so the direct
-                # union cannot reference it; fall back to wrapper classes.
-                members = None
-            if members is not None:
-                deferred_oneof_unions.append((key, type, members))
+            if members and not any(is_skipped(m.name) for m in members.values()):
+                pending.append((key, type, members))
             else:
-                tree.extend(
-                    generate_oneof_wrapper_input(
-                        key, type, config, plugin_config, registry
-                    )
+                tree += generate_oneof_wrapper_input(
+                    key, type, config, plugin_config, registry
                 )
-            continue
-
-        if type.name in union_input_types:
-            registry.refuse_class_fields(
-                key,
-                "a @unionElementOf placeholder is generated as a union alias, not a class",
-            )
-            registry.register_import("typing.Union")
-            registry.register_import("typing.Annotated")
-            registry.register_import("pydantic.Field")
-            coercion: list[ast.expr] = []
-            if type.name in plugin_config.union_coercions:
-                function = plugin_config.union_coercions[type.name]
-                registry.register_import(function)
-                registry.register_import("pydantic.BeforeValidator")
-                coercion.append(
-                    ast.Call(
-                        func=ast.Name(id="BeforeValidator", ctx=ast.Load()),
-                        args=[ast.Name(id=function.split(".")[-1], ctx=ast.Load())],
-                        keywords=[],
-                    )
-                )
-            union_slice = ast.Tuple(
-                elts=[
-                    ast.Name(id=clsname, ctx=ast.Load())
-                    for clsname in union_input_types[type.name]
-                ],
-                ctx=ast.Load(),
-            )
-
-            slice = ast.Tuple(
-                elts=[
-                    ast.Subscript(
-                        value=ast.Name("Union", ctx=ast.Load()),
-                        slice=union_slice,
-                        ctx=ast.Load(),
-                    ),
-                    ast.Call(
-                        func=ast.Name(id="Field", ctx=ast.Load()),
-                        args=[],
-                        keywords=[
-                            ast.keyword(
-                                arg="discriminator",
-                                value=ast.Constant(
-                                    union_type_discriminators[type.name]
-                                ),
-                            )
-                        ],
-                    ),
-                    *coercion,
-                ],
-                ctx=ast.Load(),
-            )
-
+        elif key in unions.members:
+            tree.append(_discriminated_union(type, unions, plugin_config, registry))
+        else:
+            name = registry.generate_inputtype(key)
             tree.append(
-                ast.Assign(
-                    targets=[
-                        ast.Name(
-                            id=registry.generate_inputtype(type.name),
-                            ctx=ast.Store(),
-                        )
-                    ],
-                    value=ast.Subscript(
-                        value=ast.Name("Annotated", ctx=ast.Load()),
-                        slice=slice,
-                        ctx=ast.Load(),
-                    ),
-                )
+                generate_input_type(name, type, config, plugin_config, registry, key)
             )
 
-            continue
-
-        additional_bases = get_additional_bases_for_type(type.name, config, registry)
-        name = registry.generate_inputtype(key)
-        fields = (
-            [ast.Expr(value=ast.Constant(value=type.description))]
-            if type.description
-            else [ast.Expr(value=ast.Constant(value="No documentation"))]
-        )
-
-        for value_key, value in type.fields.items():
-            field_name = registry.generate_node_name(value_key)
-            # Omittable (optional, default None) when nullable OR carrying a schema
-            # default; defaults are deferred to the server via exclude_unset.
-            has_default = get_default_value(value) is not Undefined
-            # A null default carries no useful information; only mark non-null defaults.
-            default_string = (
-                str(get_default_value(value))
-                if has_default and get_default_value(value) is not None
-                else None
-            )
-            omittable = has_default or not isinstance(value.type, GraphQLNonNull)
-
-            annotation = generate_input_field_annotation(
-                value.type, name, config, plugin_config, registry, omittable
-            )
-            # Record the GraphQL schema default (as a string) and deprecation as
-            # Annotated markers.
-            annotation = annotate_field_metadata(
-                annotation,
-                registry,
-                default_value_ast=(
-                    ast.Constant(value=default_string)
-                    if default_string is not None
-                    else None
-                ),
-                deprecation_reason=value.deprecation_reason,
-            )
-            documentation = compose_field_documentation(
-                description=value.description,
-                deprecation_reason=value.deprecation_reason,
-                default_string=default_string,
-                include_metadata=config.document_field_metadata,
-            )
-
-            assign = ast.AnnAssign(
-                target=ast.Name(field_name, ctx=ast.Store()),
-                annotation=annotation,
-                value=generate_input_field_value(
-                    field_name,
-                    value_key,
-                    omittable,
-                    value.description,
-                    registry,
-                    config,
-                ),
-                simple=1,
-            )
-
-            # Emit the inline comment only when it documents more than the plain
-            # description already on the Field.
-            if config.document_field_metadata and (
-                value.deprecation_reason or default_string is not None
-            ):
-                fields += [
-                    assign,
-                    ast.Expr(value=ast.Constant(value=documentation)),
-                ]
-            else:
-                fields += [assign]
-
-        tree.append(
-            ast.ClassDef(
-                name,
-                bases=[
-                    *additional_bases,
-                    *(
-                        ast.Name(id=base.split(".")[-1], ctx=ast.Load())
-                        for base in plugin_config.input_bases
-                    ),
-                ],
-                decorator_list=[],
-                keywords=[],
-                type_params=[],
-                body=registry.class_fields_for(
-                    key,
-                    fields
-                    + generate_typed_init(name, type, config, plugin_config, registry)
-                    + generate_pydantic_config(
-                        GraphQLTypes.INPUT, config, registry, typename=key
-                    ),
-                ),
-            )
-        )
-
-    for key, type, members in deferred_oneof_unions:
-        tree.extend(generate_oneof_direct_union(key, type, members, registry))
-
+    for key, type, members in pending:
+        tree += generate_oneof_direct_union(key, type, members, registry)
     return tree
 
 

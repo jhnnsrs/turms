@@ -148,8 +148,11 @@ def field_is_conditional(node: FieldNode | InlineFragmentNode) -> bool:
 
 
 def non_typename_fields(
-    node: FieldNode | FragmentDefinitionNode | OperationDefinitionNode,
-) -> list[FieldNode | SelectionNode]:
+    node: FieldNode
+    | FragmentDefinitionNode
+    | InlineFragmentNode
+    | OperationDefinitionNode,
+) -> list[SelectionNode]:
     """Returns all selections on a node that are not __typename.
 
     ``__typename`` is re-emitted separately as a ``Literal`` discriminator
@@ -542,15 +545,7 @@ def parse_documents(
 def get_additional_bases_for_type(
     typename: str, config: GeneratorConfig, registry: ClassRegistry
 ) -> list[ast.Name]:
-    if typename in config.additional_bases:
-        for base in config.additional_bases[typename]:
-            registry.register_import(base)
-
-        return [
-            ast.Name(id=base.split(".")[-1], ctx=ast.Load())
-            for base in config.additional_bases[typename]
-        ]
-    return []
+    return import_bases(config.additional_bases.get(typename, []), registry)
 
 
 def is_oneof_input_type(graphql_type: GraphQLNamedType) -> bool:
@@ -569,25 +564,23 @@ def is_oneof_input_type(graphql_type: GraphQLNamedType) -> bool:
     )
 
 
+def import_bases(bases: Sequence[str], registry: ClassRegistry) -> list[ast.Name]:
+    """The names of configured base classes, imported."""
+    for base in bases:
+        registry.register_import(base)
+    return [ast.Name(id=base.split(".")[-1], ctx=ast.Load()) for base in bases]
+
+
+def get_object_bases(
+    config: GeneratorConfig, registry: ClassRegistry
+) -> list[ast.Name]:
+    return import_bases(config.object_bases, registry)
+
+
 def get_interface_bases(
     config: GeneratorConfig, registry: ClassRegistry
 ) -> list[ast.Name]:
-    if config.interface_bases:
-        for base in config.interface_bases:
-            registry.register_import(base)
-
-        return [
-            ast.Name(id=base.split(".")[-1], ctx=ast.Load())
-            for base in config.interface_bases
-        ]
-    else:
-        for base in config.object_bases:
-            registry.register_import(base)
-
-        return [
-            ast.Name(id=base.split(".")[-1], ctx=ast.Load())
-            for base in config.object_bases
-        ]
+    return import_bases(config.interface_bases or config.object_bases, registry)
 
 
 def interface_is_extended_by_other_interfaces(

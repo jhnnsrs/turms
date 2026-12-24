@@ -1,29 +1,24 @@
+from collections.abc import Iterable
+
 from graphql import (
+    DocumentNode,
+    FieldNode,
     FragmentDefinitionNode,
+    FragmentSpreadNode,
     GraphQLEnumType,
-    GraphQLInputField,
     GraphQLInputObjectType,
     GraphQLInterfaceType,
-    GraphQLList,
-    GraphQLNonNull,
+    GraphQLNamedType,
     GraphQLObjectType,
     GraphQLScalarType,
     GraphQLSchema,
-    ListTypeNode,
-    NamedTypeNode,
-    NonNullTypeNode,
-    OperationDefinitionNode,
-)
-from graphql.language.ast import (
-    DocumentNode,
-    FieldNode,
-    FragmentSpreadNode,
     InlineFragmentNode,
+    OperationDefinitionNode,
+    SelectionNode,
     StringValueNode,
-)
-from graphql.type.definition import (
-    GraphQLType,
-    GraphQLUnionType,
+    get_named_type,
+    print_ast,
+    type_from_ast,
 )
 
 
@@ -52,110 +47,37 @@ class ReferenceRegistry:
         return type_name in self.inputs
 
 
-def recurse_find_references(
-    node: FieldNode,
-    graphql_type: GraphQLType,
-    client_schema: GraphQLSchema,
+def _find_in_selections(
+    selections: Iterable[SelectionNode],
+    type: GraphQLNamedType | None,
+    schema: GraphQLSchema,
     registry: ReferenceRegistry,
-    is_optional: bool = True,
 ) -> None:
-    if isinstance(
-        graphql_type, (GraphQLUnionType, GraphQLObjectType, GraphQLInterfaceType)
-    ):
-        if not node.selection_set:
-            raise Exception(
-                "No selection set found for node", node, graphql_type, client_schema
+    """Register what is selected of ``type``, and of what its fields answer."""
+    for selection in selections:
+        if isinstance(selection, FragmentSpreadNode):
+            registry.register_fragment(selection.name.value)
+
+        elif isinstance(selection, InlineFragmentNode):
+            condition = selection.type_condition
+            on_type = schema.get_type(condition.name.value) if condition else type
+            _find_in_selections(
+                selection.selection_set.selections, on_type, schema, registry
             )
 
-        for sub_node in node.selection_set.selections:
-            if isinstance(sub_node, FragmentSpreadNode):
-                registry.register_fragment(sub_node.name.value)
-
-            elif isinstance(sub_node, InlineFragmentNode):
-                for sub_sub_node in sub_node.selection_set.selections:
-                    if isinstance(sub_sub_node, FragmentSpreadNode):
-                        # Without this the fragment looks unreferenced, and
-                        # skip_unreferenced (on by default) prunes the enums and
-                        # inputs only it reaches -- leaving the generated module
-                        # referencing classes that were never emitted.
-                        registry.register_fragment(sub_sub_node.name.value)
-                        continue
-
-                    if isinstance(sub_sub_node, FieldNode):
-                        sub_sub_node_type = client_schema.get_type(
-                            sub_node.type_condition.name.value
-                        )
-
-                        if sub_sub_node.name.value == "__typename":
-                            continue
-
-                        if not isinstance(
-                            sub_sub_node_type,
-                            (GraphQLObjectType, GraphQLInterfaceType),
-                        ):
-                            raise Exception(
-                                "Expected GraphQLObjectType",
-                                sub_sub_node_type,
-                                sub_node.type_condition.name.value,
-                            )
-
-                        field_type = sub_sub_node_type.fields[sub_sub_node.name.value]
-                        recurse_find_references(
-                            sub_sub_node,
-                            field_type.type,
-                            client_schema,
-                            registry,
-                        )
-            elif isinstance(sub_node, FieldNode):
-                if sub_node.name.value == "__typename":
-                    continue
-
-                if not isinstance(
-                    graphql_type,
-                    (GraphQLObjectType, GraphQLInterfaceType),
-                ):
-                    raise Exception(
-                        "Expected GraphQLObjectType",
-                        graphql_type,
-                        sub_node.name.value,
-                    )
-
-                this_type = graphql_type.fields[sub_node.name.value]
-
-                recurse_find_references(
-                    sub_node,
-                    this_type.type,
-                    client_schema,
-                    registry,
+        elif isinstance(selection, FieldNode):
+            if selection.name.value == "__typename":
+                continue
+            assert isinstance(type, (GraphQLObjectType, GraphQLInterfaceType)), type
+            answer = get_named_type(type.fields[selection.name.value].type)
+            if isinstance(answer, GraphQLScalarType):
+                registry.register_scalar(answer.name)
+            elif isinstance(answer, GraphQLEnumType):
+                registry.register_enum(answer.name)
+            elif selection.selection_set:
+                _find_in_selections(
+                    selection.selection_set.selections, answer, schema, registry
                 )
-            else:
-                raise Exception("Unexpected Type")
-
-    elif isinstance(graphql_type, GraphQLScalarType):
-        registry.register_scalar(graphql_type.name)
-
-    elif isinstance(graphql_type, GraphQLEnumType):
-        registry.register_enum(graphql_type.name)
-
-    elif isinstance(graphql_type, GraphQLNonNull):
-        recurse_find_references(
-            node,
-            graphql_type.of_type,  # type: ignore
-            client_schema,
-            registry,
-            is_optional=False,
-        )
-
-    elif isinstance(graphql_type, GraphQLList):
-        recurse_find_references(
-            node,
-            graphql_type.of_type,  # type: ignore
-            client_schema,
-            registry,
-            is_optional=False,
-        )
-    else:
-        raise Exception("Unknown Type", type(graphql_type), graphql_type)
 
 
 def _union_members(schema: GraphQLSchema) -> dict[str, list[GraphQLInputObjectType]]:
@@ -175,137 +97,41 @@ def _union_members(schema: GraphQLSchema) -> dict[str, list[GraphQLInputObjectTy
     return members
 
 
-def recurse_type_annotation(
-    field: GraphQLInputField,
-    graphql_type: NamedTypeNode,
-    schema: GraphQLSchema,
-    registry: ReferenceRegistry,
-    optional: bool = True,
-) -> None:
-    if isinstance(graphql_type, NonNullTypeNode):
-        return recurse_type_annotation(
-            field, graphql_type.type, schema, registry, optional=False
-        )
-
-    elif isinstance(graphql_type, ListTypeNode):
-        return recurse_type_annotation(field, graphql_type.type, schema, registry)
-
-    elif isinstance(graphql_type, NamedTypeNode):
-        type = schema.get_type(graphql_type.name.value)
-        assert type, graphql_type
-        return recurse_type_annotation(field, type, schema, registry, optional=False)
-
-    elif isinstance(graphql_type, GraphQLNonNull):
-        return recurse_type_annotation(
-            field, graphql_type.of_type, schema, registry, optional=False
-        )
-
-    elif isinstance(graphql_type, GraphQLList):
-        return recurse_type_annotation(
-            field, graphql_type.of_type, schema, registry, optional=False
-        )
-
-    elif isinstance(graphql_type, GraphQLScalarType):
-        registry.register_scalar(graphql_type.name)
-
-    elif isinstance(graphql_type, GraphQLEnumType):
-        registry.register_enum(graphql_type.name)
-
-    elif isinstance(graphql_type, GraphQLInputObjectType):
-        # Only and only is we have not registered this input object type yet
-        # we need to register it (otherwise we might get into a recursion loop)
-        if not registry.is_input_registered(graphql_type.name):
-            registry.register_input(graphql_type.name)
-
-            # We need to get all input objects that this graphql input object type references
-
-            for _key, node in graphql_type.fields.items():
-                recurse_type_annotation(node, node.type, schema, registry)
-
-            # A union's members may reach types the flat input never names.
-            for member in registry.union_members.get(graphql_type.name, ()):
-                recurse_type_annotation(field, member, schema, registry)
-
-    else:
-        raise Exception("Unknown Type", field, graphql_type)
+def _find_in_input(type: GraphQLNamedType, registry: ReferenceRegistry) -> None:
+    """Register an input type, and what its fields take."""
+    if isinstance(type, GraphQLScalarType):
+        registry.register_scalar(type.name)
+    elif isinstance(type, GraphQLEnumType):
+        registry.register_enum(type.name)
+    elif isinstance(type, GraphQLInputObjectType):
+        if registry.is_input_registered(type.name):
+            return  # inputs may take each other
+        registry.register_input(type.name)
+        for field in type.fields.values():
+            _find_in_input(get_named_type(field.type), registry)
+        # A union's members may reach types the flat input never names.
+        for member in registry.union_members.get(type.name, ()):
+            _find_in_input(member, registry)
 
 
 def create_reference_registry_from_documents(
     schema: GraphQLSchema, document: DocumentNode
 ) -> ReferenceRegistry:
-    """Finds all references of types of types that are used in the documents"""
-
-    fragments: dict[str, FragmentDefinitionNode] = {}
-    operations: dict[str, OperationDefinitionNode] = {}
-
+    """The types and fragments the documents use."""
     registry = ReferenceRegistry()
     registry.union_members = _union_members(schema)
 
     for definition in document.definitions:
         if isinstance(definition, FragmentDefinitionNode):
-            fragments[definition.name.value] = definition
-        if isinstance(definition, OperationDefinitionNode):
-            operations[definition.name.value] = definition
-
-    for fragment in fragments.values():
-        type = schema.get_type(fragment.type_condition.name.value)
-        for selection in fragment.selection_set.selections:
-            if isinstance(selection, FragmentSpreadNode):
-                registry.register_fragment(selection.name.value)
-                continue
-
-            if isinstance(selection, FieldNode):
-                # definition
-                if selection.name.value == "__typename":
-                    continue
-                this_type = type.fields[selection.name.value]
-
-                recurse_find_references(
-                    selection,
-                    this_type.type,
-                    schema,
-                    registry,
-                )
-            elif isinstance(selection, InlineFragmentNode):
-                sub_type = schema.get_type(selection.type_condition.name.value)
-                for sub_selection in selection.selection_set.selections:
-                    if isinstance(sub_selection, FragmentSpreadNode):
-                        registry.register_fragment(sub_selection.name.value)
-                        continue
-
-                    if isinstance(sub_selection, FieldNode):
-                        if sub_selection.name.value == "__typename":
-                            continue
-                        sub_this_type = sub_type.fields[sub_selection.name.value]
-                        recurse_find_references(
-                            sub_selection,
-                            sub_this_type.type,
-                            schema,
-                            registry,
-                        )
-
-    for operation in operations.values():
-        type = schema.get_root_type(operation.operation)
-
-        for argument in operation.variable_definitions or ():
-            recurse_type_annotation(argument, argument.type, schema, registry)
-
-        for selection in operation.selection_set.selections:
-            if isinstance(selection, FragmentSpreadNode):
-                registry.register_fragment(selection.name.value)
-                continue
-
-            if isinstance(selection, FieldNode):
-                # definition
-                if selection.name.value == "__typename":
-                    continue
-                this_type = type.fields[selection.name.value]
-
-                recurse_find_references(
-                    selection,
-                    this_type.type,
-                    schema,
-                    registry,
-                )
+            type = schema.get_type(definition.type_condition.name.value)
+        elif isinstance(definition, OperationDefinitionNode):
+            type = schema.get_root_type(definition.operation)
+            for variable in definition.variable_definitions or ():
+                taken = get_named_type(type_from_ast(schema, variable.type))
+                assert taken, f"{print_ast(variable.type)} is not in the schema"
+                _find_in_input(taken, registry)
+        else:
+            continue
+        _find_in_selections(definition.selection_set.selections, type, schema, registry)
 
     return registry

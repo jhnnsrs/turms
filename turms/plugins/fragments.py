@@ -2,7 +2,7 @@ import ast
 import logging
 from collections import defaultdict, deque
 from collections.abc import Sequence
-from typing import ClassVar, Literal
+from typing import ClassVar
 
 from graphql import (
     DocumentNode,
@@ -10,6 +10,7 @@ from graphql import (
     FragmentDefinitionNode,
     FragmentSpreadNode,
     GraphQLInterfaceType,
+    GraphQLNamedType,
     GraphQLObjectType,
     GraphQLSchema,
     GraphQLUnionType,
@@ -19,11 +20,19 @@ from graphql import (
 from pydantic import Field, model_validator
 from pydantic_settings import SettingsConfigDict
 
+from turms import nodes
 from turms.config import GeneratorConfig, GraphQLTypes
 from turms.documents import generate_document, register_fragment
 from turms.errors import GenerationError
 from turms.plugins.base import Plugin, PluginConfig, rename_deprecated_keys
-from turms.recurse import catch_bases_of_spreads, type_field_node
+from turms.recurse import (
+    Scope,
+    catch_bases_of_spreads,
+    generate_implementations,
+    select_of_interface,
+    type_condition,
+    type_field_node,
+)
 from turms.registry import ClassRegistry
 from turms.schema_lookup import get_field_def
 from turms.split import BY_USE
@@ -34,8 +43,8 @@ from turms.utils import (
     generate_typename_field,
     get_additional_bases_for_type,
     get_interface_bases,
-    merge_bases_sequences,
-    merge_body_sequences,
+    get_object_bases,
+    import_bases,
     non_typename_fields,
     parse_documents,
 )
@@ -146,38 +155,11 @@ class FragmentsPluginConfig(PluginConfig):
         )
 
 
-def get_fragment_bases(
-    kind: Literal["OBJECT"] | Literal["UNION"] | Literal["INTERFACE"],
-    config: GeneratorConfig,
-    pluginConfig: FragmentsPluginConfig,
-    registry: ClassRegistry,
-) -> list[ast.Name]:
-    bases: list[ast.Name] = []
-    if pluginConfig.fragment_bases:
-        for base in pluginConfig.fragment_bases:
-            registry.register_import(base)
-
-        bases += [
-            ast.Name(id=base.split(".")[-1], ctx=ast.Load())
-            for base in pluginConfig.fragment_bases
-        ]
-
-    if kind == "OBJECT":
-        if pluginConfig.object_bases:
-            for base in pluginConfig.object_bases:
-                registry.register_import(base)
-
-            bases += [
-                ast.Name(id=base.split(".")[-1], ctx=ast.Load())
-                for base in pluginConfig.object_bases
-            ]
-
-    for base in config.object_bases:
-        registry.register_import(base)
-
-    return bases + [
-        ast.Name(id=base.split(".")[-1], ctx=ast.Load()) for base in config.object_bases
-    ]
+def _docstring(
+    type: GraphQLNamedType, plugin_config: FragmentsPluginConfig
+) -> ast.Expr:
+    described = type.description if plugin_config.extract_documentation else None
+    return nodes.docstring(described or "No documentation")
 
 
 def generate_fragment(
@@ -186,501 +168,218 @@ def generate_fragment(
     config: GeneratorConfig,
     plugin_config: FragmentsPluginConfig,
     registry: ClassRegistry,
-) -> list[ast.ClassDef | ast.Assign | ast.AnnAssign | ast.Expr]:
-    """Generate a fragment class from a GraphQL fragment definition."""
-    tree: list[ast.ClassDef | ast.Assign | ast.Expr] = []
-    fields: list[ast.AnnAssign | ast.Expr] = []
+) -> list[ast.stmt]:
+    """Generate the classes of a fragment, and register them for who spreads it."""
     type = client_schema.get_type(f.type_condition.name.value)
     if not type:
-        raise Exception(
+        raise GenerationError(
             f"Could not find type {f.type_condition.name.value} in schema. "
             f"Please check your schema and try again."
         )
 
-    name = registry.generate_fragment(
-        f.name.value, isinstance(type, GraphQLInterfaceType)
-    )
-
+    name = registry.generate_fragment(f.name.value)
     register_fragment(f, registry)
-
     registry.register_fragment_type(f.name.value, type)
 
+    scope = Scope(client_schema, config, registry, [])
     if isinstance(type, GraphQLInterfaceType):
-        implementing_types = client_schema.get_implementations(type)
-
-        mother_class_fields: list[ast.AnnAssign | ast.Expr] = []
-        base_fragment_name = registry.style_fragment_class(f.name.value)
-        additional_bases = get_additional_bases_for_type(type.name, config, registry)
-
-        if type.description and plugin_config.extract_documentation:
-            mother_class_fields.append(
-                ast.Expr(value=ast.Constant(value=type.description))
-            )
-        else:
-            mother_class_fields.append(
-                ast.Expr(value=ast.Constant(value="No documentation"))
-            )
-
-        sub_nodes = non_typename_fields(f)
-
-        mother_class_name = base_fragment_name + "Base"
-
-        # This is a map of the implementing types to their base classes
-        # i.e eg subtype of the interface
-        implementing_class_base_classes: dict[str, list[str]] = {}
-
-        # This is a map of inlien fragments field on their respective types
-        inline_fragment_fields: dict[str, list[ast.AnnAssign | ast.Expr]] = {}
-
-        for sub_node in sub_nodes:
-            if isinstance(sub_node, FragmentSpreadNode):
-                # Spread nodes are like inheritance?
-                try:
-                    # We are dealing with a fragment that is an interface
-                    implementation_map = (
-                        registry.get_interface_fragment_implementations(
-                            sub_node.name.value
-                        )
-                    )
-
-                    for k, v in implementation_map.items():
-                        implementing_class_base_classes.setdefault(k, []).append(v)
-
-                except KeyError:
-                    x = registry.get_fragment_type(sub_node.name.value)
-                    implementing_class_base_classes.setdefault(x.name, []).append(
-                        registry.inherit_fragment(sub_node.name.value)
-                    )
-
-            if isinstance(sub_node, FieldNode):
-                field_type = type.fields[sub_node.name.value]
-                mother_class_fields += type_field_node(
-                    sub_node,
-                    base_fragment_name,
-                    field_type,
-                    client_schema,
-                    config,
-                    tree,
-                    registry,
-                )
-
-            if isinstance(sub_node, InlineFragmentNode):
-                on_type_name = sub_node.type_condition.name.value
-
-                inline_fields = []
-
-                for field in sub_node.selection_set.selections:
-                    if isinstance(field, FragmentSpreadNode):
-                        # Narrowed to this one implementation, so the spread
-                        # becomes a base class of that implementation only.
-                        # Dropping it emitted a model missing every field the
-                        # document still asks the server for.
-                        try:
-                            implementation_map = (
-                                registry.get_interface_fragment_implementations(
-                                    field.name.value
-                                )
-                            )
-                        except KeyError:
-                            implementing_class_base_classes.setdefault(
-                                on_type_name, []
-                            ).append(registry.inherit_fragment(field.name.value))
-                        else:
-                            implementation = implementation_map.get(on_type_name)
-                            if implementation is None:
-                                raise GenerationError(
-                                    f"Fragment '{field.name.value}' spread inside "
-                                    f"'... on {on_type_name}' has no implementation "
-                                    f"for {on_type_name}. Known: "
-                                    f"{sorted(implementation_map)}."
-                                )
-                            implementing_class_base_classes.setdefault(
-                                on_type_name, []
-                            ).append(implementation)
-                        continue
-
-                    if isinstance(field, InlineFragmentNode):
-                        raise GenerationError(
-                            "Nested inline fragments are not supported "
-                            f"(inside '... on {on_type_name}'). Please flatten them "
-                            "or use a named fragment."
-                        )
-
-                    if isinstance(field, FieldNode):
-                        if field.name.value == "__typename":
-                            continue
-
-                        sub_type = client_schema.get_type(on_type_name)
-
-                        field_definition = get_field_def(client_schema, sub_type, field)
-
-                        if not field_definition:
-                            raise Exception(
-                                f"Could not find field definition for {on_type_name}.{field.name.value}"
-                            )
-                        inline_fields += type_field_node(
-                            field,
-                            name,
-                            field_definition,
-                            client_schema,
-                            config,
-                            tree,
-                            registry,
-                            force_optional=field_is_conditional(sub_node),
-                        )
-
-                # .extend, not .append: merge_body_sequences expects statements,
-                # and appending the list itself nested it one level too deep.
-                inline_fragment_fields.setdefault(on_type_name, []).extend(
-                    inline_fields
-                )
-
-        mother_class = ast.ClassDef(
-            mother_class_name,
-            bases=merge_bases_sequences(
-                additional_bases, get_interface_bases(config, registry)
-            ),  # Todo: fill with base
-            decorator_list=[],
-            keywords=[],
-            type_params=[],
-            body=registry.class_fields_for(
-                type.name,
-                merge_body_sequences(
-                    mother_class_fields if mother_class_fields else [ast.Pass()]
-                ),
-            ),
-        )
-
-        catch_class_name = f"{base_fragment_name}Catch"
-
-        catch_class = ast.ClassDef(
-            catch_class_name,
-            bases=[
-                *catch_bases_of_spreads(sub_nodes, type, client_schema, registry),
-                ast.Name(id=mother_class_name, ctx=ast.Load()),
-            ],
-            decorator_list=[],
-            keywords=[],
-            type_params=[],
-            body=merge_body_sequences(
-                [
-                    ast.Expr(
-                        value=ast.Constant(
-                            value=f"Catch all class for {mother_class_name}"
-                        )
-                    ),
-                    generate_generic_typename_field(registry, config),
-                ],
-                mother_class_fields,
-            ),
-        )
-
-        tree.append(mother_class)
-        tree.append(catch_class)
-
-        implementaionMap: dict[str, str] = {}
-
-        for i in implementing_types.objects:
-            class_name = f"{base_fragment_name}{i.name}"
-
-            additional_bases = get_additional_bases_for_type(i.name, config, registry)
-
-            ast_base_nodes = [
-                ast.Name(id=x, ctx=ast.Load())
-                for x in implementing_class_base_classes.get(i.name, [])
-            ]
-            implementaionMap[i.name] = class_name
-
-            inline_fields = inline_fragment_fields.get(i.name, [])
-
-            implementing_class = ast.ClassDef(
-                class_name,
-                bases=merge_bases_sequences(
-                    ast_base_nodes,
-                    [ast.Name(id=mother_class_name, ctx=ast.Load())],
-                    additional_bases,
-                    get_interface_bases(config, registry),
-                ),  # Todo: fill with base
-                decorator_list=[],
-                keywords=[],
-                type_params=[],
-                body=registry.class_fields_for(
-                    i.name,
-                    merge_body_sequences(
-                        [
-                            *registry.describe_once(i),
-                            generate_typename_field(i.name, registry, config),
-                        ],
-                        inline_fields,
-                    ),
-                ),
-            )
-
-            tree.append(implementing_class)
-
-        registry.register_interface_fragment_implementations(
-            f.name.value, implementaionMap
-        )
-
-        return tree
-
+        _interface_fragment(f, name, type, plugin_config, scope)
     elif isinstance(type, GraphQLObjectType):
-        additional_bases = get_additional_bases_for_type(
-            f.type_condition.name.value, config, registry
-        )
-
-        if type.description and plugin_config.extract_documentation:
-            fields.append(ast.Expr(value=ast.Constant(value=type.description)))
-        else:
-            fields.append(ast.Expr(value=ast.Constant(value="No documentation")))
-
-        fields += [generate_typename_field(type.name, registry, config)]
-        meta_bases: list[ast.expr] = []
-
-        for field in f.selection_set.selections:
-            if isinstance(field, FragmentDefinitionNode):  # pragma: no cover
-                continue
-
-            if isinstance(field, FragmentSpreadNode):
-                try:
-                    implementationMap = registry.get_interface_fragment_implementations(
-                        field.name.value
-                    )
-                    if type.name in implementationMap:
-                        additional_bases = [
-                            ast.Name(
-                                id=implementationMap[type.name],
-                                ctx=ast.Load(),
-                            )
-                        ] + additional_bases
-                    else:
-                        raise Exception(
-                            f"Could not find implementation for {type.name} in {implementationMap}"
-                        )
-                except KeyError:
-                    spread = registry.inherit_fragment(field.name.value)
-                    # needs to be prepended (MRO)
-                    additional_bases = [
-                        ast.Name(id=spread, ctx=ast.Load())
-                    ] + additional_bases
-                    if isinstance(
-                        registry.get_fragment_type(field.name.value), GraphQLObjectType
-                    ):
-                        # A nested class overrides the inherited one: it has to be one
-                        meta_bases.insert(
-                            0,
-                            ast.Attribute(
-                                value=ast.Name(id=spread, ctx=ast.Load()),
-                                attr="Meta",
-                                ctx=ast.Load(),
-                            ),
-                        )
-                continue
-
-            if isinstance(field, FieldNode):
-                if field.name.value == "__typename":
-                    continue
-
-                field_definition = get_field_def(client_schema, type, field)
-                assert field_definition, "Couldn't find field definition"
-
-                fields += type_field_node(
-                    field,
-                    name,
-                    field_definition,
-                    client_schema,
-                    config,
-                    tree,
-                    registry,
-                )
-
-        if plugin_config.generate_meta_class:
-            meta_body = [
-                ast.ClassDef(
-                    "Meta",
-                    bases=list({ast.unparse(b): b for b in meta_bases}.values()),
-                    decorator_list=[],
-                    keywords=[],
-                    body=[
-                        ast.Assign(
-                            targets=[ast.Name(id="document", ctx=ast.Store())],
-                            value=generate_document(f, registry),
-                        ),
-                        ast.Assign(
-                            targets=[ast.Name(id="name", ctx=ast.Store())],
-                            value=ast.Constant(value=f.name.value),
-                        ),
-                        ast.Assign(
-                            targets=[ast.Name(id="type", ctx=ast.Store())],
-                            value=ast.Constant(value=type.name),
-                        ),
-                    ],
-                    type_params=[],
-                )
-            ]
-
-        else:
-            meta_body = []
-
-        tree.append(
-            ast.ClassDef(
-                name,
-                bases=merge_bases_sequences(
-                    additional_bases,
-                    get_fragment_bases("OBJECT", config, plugin_config, registry),
-                ),
-                decorator_list=[],
-                keywords=[],
-                type_params=[],
-                body=registry.class_fields_for(
-                    type.name,
-                    merge_body_sequences(
-                        fields,
-                        generate_pydantic_config(
-                            GraphQLTypes.FRAGMENT, config, registry
-                        ),
-                        meta_body,
-                    ),
-                ),
-            )
-        )
-        return tree
-
+        _object_fragment(f, name, type, plugin_config, scope)
     elif isinstance(type, GraphQLUnionType):
-        base_fragment_name = registry.style_fragment_class(f.name.value)
-        additional_bases = get_additional_bases_for_type(type.name, config, registry)
+        _union_fragment(f, name, type, plugin_config, scope)
+    return scope.tree
 
-        sub_nodes = non_typename_fields(f)
 
-        mother_class_name = base_fragment_name  # + "Base"
+def _interface_fragment(
+    f: FragmentDefinitionNode,
+    name: str,
+    type: GraphQLInterfaceType,
+    plugin_config: FragmentsPluginConfig,
+    scope: Scope,
+) -> None:
+    """A base with what is selected of the interface, and a class of it for each
+    implementation and for those the schema does not know yet."""
+    registry, config = scope.registry, scope.config
+    selections = non_typename_fields(f)
+    selected = select_of_interface(selections, type, name, scope)
+    shared = [_docstring(type, plugin_config), *selected.shared]
 
-        member_class_base_classes: dict[str, list[str]] = {}
-
-        inline_fragment_fields: dict[str, list[ast.Expr | ast.AnnAssign]] = {}
-
-        for sub_node in sub_nodes:
-            if isinstance(sub_node, FragmentSpreadNode):
-                # Spread nodes are like inheritance
-                on_type = registry.get_fragment_type(sub_node.name.value)
-                if isinstance(on_type, GraphQLUnionType):
-                    members = registry.get_union_fragment_members(sub_node.name.value)
-                elif isinstance(on_type, GraphQLInterfaceType):
-                    members = registry.get_interface_fragment_implementations(
-                        sub_node.name.value
-                    )
-                else:
-                    # A fragment on one member says something of that member only.
-                    members = {
-                        on_type.name: registry.inherit_fragment(sub_node.name.value)
-                    }
-                for k, v in members.items():
-                    member_class_base_classes.setdefault(k, []).append(v)
-
-            elif isinstance(sub_node, FieldNode):
-                if sub_node.name.value == "__typename":
-                    continue
-                raise AssertionError("Union types should not have fields")
-
-            elif isinstance(sub_node, InlineFragmentNode):
-                on_type_name = sub_node.type_condition.name.value
-
-                fields = []
-                for field in sub_node.selection_set.selections:
-                    if isinstance(field, FragmentSpreadNode):
-                        member_class_base_classes.setdefault(on_type_name, []).append(
-                            registry.inherit_fragment(field.name.value)
-                        )
-                        continue
-
-                    if isinstance(field, FieldNode):
-                        if field.name.value == "__typename":
-                            continue
-
-                        field_type = client_schema.get_type(on_type_name)
-                        if not field_type:
-                            raise Exception(
-                                f"Could not find type {on_type_name} in schema. "
-                                f"Please check your schema and try again."
-                            )
-
-                        field_definition = get_field_def(
-                            client_schema, field_type, field
-                        )
-                        assert field_definition, (
-                            f"Couldn't find field definition for {on_type_name}.{field.name.value}"
-                        )
-
-                        fields += type_field_node(
-                            field,
-                            name,
-                            field_definition,
-                            client_schema,
-                            config,
-                            tree,
-                            registry,
-                            force_optional=field_is_conditional(sub_node),
-                        )
-
-                inline_fragment_fields.setdefault(on_type_name, []).extend(fields)
-            else:
-                raise AssertionError(f"Unknown node type: {(sub_node)}")
-
-        implementationMap: dict[str, str] = {}
-
-        for i in type.types:
-            class_name = f"{base_fragment_name}{i.name}"
-
-            ast_base_nodes = [
-                ast.Name(id=x, ctx=ast.Load())
-                for x in member_class_base_classes.get(i.name, [])
-            ]
-            implementationMap[i.name] = class_name
-
-            inline_fields = inline_fragment_fields.get(i.name, [])
-
-            implementing_class = ast.ClassDef(
-                class_name,
-                bases=merge_bases_sequences(
-                    ast_base_nodes,
-                    get_fragment_bases("UNION", config, plugin_config, registry),
-                ),
-                decorator_list=[],
-                keywords=[],
-                type_params=[],
-                body=registry.class_fields_for(
-                    i.name,
-                    merge_body_sequences(
-                        [generate_typename_field(i.name, registry, config)],
-                        inline_fields,
-                    ),
-                ),
-            )
-
-            tree.append(implementing_class)
-
-        registry.register_union_fragment_members(f.name.value, implementationMap)
-
-        registry.register_import("typing.Union")
-        mother_class = ast.Assign(
-            targets=[ast.Name(id=base_fragment_name, ctx=ast.Load())],
-            value=ast.Subscript(
-                value=ast.Name(id="Union", ctx=ast.Load()),
-                slice=ast.Tuple(
-                    elts=[
-                        ast.Name(id=f"{base_fragment_name}{i.name}", ctx=ast.Load())
-                        for i in type.types
-                    ],
-                    ctx=ast.Load(),
-                ),
+    base = f"{name}Base"
+    scope.tree.extend(
+        [
+            nodes.class_def(
+                base,
+                [
+                    *get_additional_bases_for_type(type.name, config, registry),
+                    *get_interface_bases(config, registry),
+                ],
+                registry.class_fields_for(type.name, shared),
             ),
+            nodes.class_def(
+                f"{name}Catch",
+                [*catch_bases_of_spreads(selections, type, scope), nodes.ref(base)],
+                [
+                    nodes.docstring(f"Catch all class for {base}"),
+                    generate_generic_typename_field(registry, config),
+                    *shared,
+                ],
+            ),
+        ]
+    )
+    registry.register_interface_fragment_implementations(
+        f.name.value, generate_implementations(type, name, base, selected, scope)
+    )
+
+
+def _object_fragment(
+    f: FragmentDefinitionNode,
+    name: str,
+    type: GraphQLObjectType,
+    plugin_config: FragmentsPluginConfig,
+    scope: Scope,
+) -> None:
+    registry, config = scope.registry, scope.config
+    body: list[ast.stmt] = [
+        _docstring(type, plugin_config),
+        generate_typename_field(type.name, registry, config),
+    ]
+    spreads: list[ast.expr] = []
+    metas: list[ast.expr] = []
+
+    for selection in non_typename_fields(f):
+        if isinstance(selection, FragmentSpreadNode):
+            spread = selection.name.value
+            implementations = registry.interfacefragments_impl_map.get(spread)
+            if implementations is None:
+                parent = registry.inherit_fragment(spread)
+                if isinstance(registry.get_fragment_type(spread), GraphQLObjectType):
+                    # A nested class overrides the inherited one: it has to be one
+                    metas.append(
+                        ast.Attribute(
+                            value=nodes.ref(parent), attr="Meta", ctx=ast.Load()
+                        )
+                    )
+            elif type.name in implementations:
+                parent = implementations[type.name]
+            else:
+                raise GenerationError(
+                    f"Could not find implementation for {type.name} in {implementations}"
+                )
+            spreads.append(nodes.ref(parent))
+
+        elif isinstance(selection, FieldNode):
+            definition = get_field_def(scope.schema, type, selection)
+            assert definition, "Couldn't find field definition"
+            body += type_field_node(selection, name, definition, scope)
+
+    body += generate_pydantic_config(GraphQLTypes.FRAGMENT, config, registry)
+    if plugin_config.generate_meta_class:
+        body.append(
+            nodes.class_def(
+                "Meta",
+                list({ast.unparse(m): m for m in reversed(metas)}.values()),
+                [
+                    nodes.assign("document", generate_document(f, registry)),
+                    nodes.assign("name", ast.Constant(value=f.name.value)),
+                    nodes.assign("type", ast.Constant(value=type.name)),
+                ],
+            )
         )
 
-        tree.append(mother_class)
+    scope.tree.append(
+        nodes.class_def(
+            name,
+            [
+                *reversed(spreads),  # the last one first (MRO)
+                *get_additional_bases_for_type(type.name, config, registry),
+                *import_bases(plugin_config.fragment_bases, registry),
+                *import_bases(plugin_config.object_bases, registry),
+                *get_object_bases(config, registry),
+            ],
+            registry.class_fields_for(type.name, body),
+        )
+    )
 
-        if type.description and plugin_config.extract_documentation:
-            tree.append(ast.Expr(value=ast.Constant(value=type.description)))
 
-        return tree
+def _union_fragment(
+    f: FragmentDefinitionNode,
+    name: str,
+    type: GraphQLUnionType,
+    plugin_config: FragmentsPluginConfig,
+    scope: Scope,
+) -> None:
+    """A class for each member, and the union of them under the fragment's name."""
+    registry, config = scope.registry, scope.config
+    bases: dict[str, list[str]] = {}
+    fields: dict[str, list[ast.stmt]] = {}
+
+    for selection in non_typename_fields(f):
+        if isinstance(selection, FragmentSpreadNode):
+            spread = selection.name.value
+            on_type = registry.get_fragment_type(spread)
+            if isinstance(on_type, GraphQLUnionType):
+                spread_members = registry.get_union_fragment_members(spread)
+            elif isinstance(on_type, GraphQLInterfaceType):
+                spread_members = registry.get_interface_fragment_implementations(spread)
+            else:
+                # A fragment on one member says something of that member only.
+                spread_members = {on_type.name: registry.inherit_fragment(spread)}
+            for member, parent in spread_members.items():
+                bases.setdefault(member, []).append(parent)
+
+        elif isinstance(selection, InlineFragmentNode):
+            member = type_condition(selection)
+            for inner in non_typename_fields(selection):
+                if isinstance(inner, FragmentSpreadNode):
+                    bases.setdefault(member, []).append(
+                        registry.inherit_fragment(inner.name.value)
+                    )
+                elif isinstance(inner, FieldNode):
+                    member_type = scope.schema.get_type(member)
+                    definition = member_type and get_field_def(
+                        scope.schema, member_type, inner
+                    )
+                    assert definition, (
+                        f"{member}.{inner.name.value} is not in the schema"
+                    )
+                    fields.setdefault(member, []).extend(
+                        type_field_node(
+                            inner,
+                            name,
+                            definition,
+                            scope,
+                            force_optional=field_is_conditional(selection),
+                        )
+                    )
+
+        else:
+            raise AssertionError("Union types should not have fields")
+
+    members = {member.name: f"{name}{member.name}" for member in type.types}
+    for member, class_name in members.items():
+        body = [
+            generate_typename_field(member, registry, config),
+            *fields.get(member, ()),
+        ]
+        scope.tree.append(
+            nodes.class_def(
+                class_name,
+                [
+                    *nodes.refs(bases.get(member, ())),
+                    *import_bases(plugin_config.fragment_bases, registry),
+                    *get_object_bases(config, registry),
+                ],
+                registry.class_fields_for(member, body),
+            )
+        )
+    registry.register_union_fragment_members(f.name.value, members)
+
+    scope.tree.append(
+        nodes.assign(name, nodes.union([*members.values()], registry, collapse=False))
+    )
+    if type.description and plugin_config.extract_documentation:
+        scope.tree.append(nodes.docstring(type.description))
 
 
 def reorder_definitions(
@@ -727,7 +426,7 @@ class FragmentsPlugin(Plugin):
         config: GeneratorConfig,
         registry: ClassRegistry,
     ) -> Sequence[ast.AST]:
-        plugin_tree: list[ast.ClassDef | ast.AnnAssign | ast.Assign | ast.Expr] = []
+        plugin_tree: list[ast.AST] = []
 
         glob = self.config.fragments_glob or config.documents
         if not glob and not config.gql_sources:

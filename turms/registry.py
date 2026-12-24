@@ -238,9 +238,8 @@ class ClassRegistry:
         self.interfacefragments_impl_map: dict[str, dict[str, str]] = {}
         self.unionfragment_members_map: dict[str, dict[str, str]] = {}
 
-        self.operation_single_operation_map: dict[
-            str, ast.AST
-        ] = {}  # This is used to store the operation name and the root operation class name if single
+        #: The annotation of the root field, by operation, of those that select only one
+        self.operation_single_operation_map: dict[str, ast.expr] = {}
 
         #: GraphQL typename -> the module another project already generated it into.
         #: Filled by :meth:`seed_external`, read on the resolved branch of
@@ -481,16 +480,12 @@ class ClassRegistry:
             self.register_import(f"{module}.{classname}")
 
     def register_operation_single(
-        self, operation_name: str, annotation_ast: ast.AST
+        self, operation_name: str, annotation_ast: ast.expr
     ) -> None:
         self.operation_single_operation_map[operation_name] = annotation_ast
 
-    def get_operation_single_or_none(self, operation_name: str) -> ast.AST | None:
-        return (
-            self.operation_single_operation_map[operation_name]
-            if operation_name in self.operation_single_operation_map
-            else None
-        )
+    def get_operation_single_or_none(self, operation_name: str) -> ast.expr | None:
+        return self.operation_single_operation_map.get(operation_name)
 
     def style_inputtype_class(self, typename: str) -> str:
         for styler in self.stylers:

@@ -7,14 +7,16 @@ from graphql.language.ast import (
     FieldNode,
     OperationDefinitionNode,
     OperationType,
+    VariableDefinitionNode,
 )
 from pydantic import Field, model_validator
 from pydantic_settings import SettingsConfigDict
 
-from turms.config import GeneratorConfig
+from turms import nodes
+from turms.config import GeneratorConfig, GraphQLTypes
 from turms.documents import generate_document
 from turms.plugins.base import Plugin, PluginConfig
-from turms.recurse import type_field_node
+from turms.recurse import Scope, type_field_node
 from turms.registry import ClassRegistry
 from turms.schema_lookup import get_field_def, get_operation_root_type
 from turms.split import BY_USE
@@ -23,9 +25,8 @@ from turms.utils import (
     generate_alias_keywords,
     generate_pydantic_config,
     generate_typename_field,
+    import_bases,
     inspect_operation_for_documentation,
-    merge_bases_sequences,
-    merge_body_sequences,
     non_typename_fields,
     parse_documents,
     parse_value_node,
@@ -68,128 +69,78 @@ class OperationsPluginConfig(PluginConfig):
         return values
 
 
-def get_query_bases(
+def _class_of(
+    o: OperationDefinitionNode,
+    name: str,
+    plugin_config: OperationsPluginConfig,
+    registry: ClassRegistry,
+) -> tuple[str, list[str]]:
+    """The class name of an operation, and the bases configured for its kind."""
+    if o.operation == OperationType.MUTATION:
+        return registry.generate_mutation(name), plugin_config.mutation_bases
+    if o.operation == OperationType.SUBSCRIPTION:
+        return registry.generate_subscription(name), plugin_config.subscription_bases
+    return registry.generate_query(name), plugin_config.query_bases
+
+
+def _argument(
+    variable: VariableDefinitionNode, config: GeneratorConfig, registry: ClassRegistry
+) -> ast.AnnAssign:
+    """The field of ``Arguments`` for a variable."""
+    name = variable.variable.name.value
+    field_name = registry.generate_parameter_name(name)
+    required = isinstance(variable.type, NonNullTypeNode)
+    omittable = not required or variable.default_value is not None
+
+    annotation = recurse_type_annotation(variable.type, registry)
+    if omittable and required:
+        # The server fills in the default of what is left out
+        annotation = nodes.optional(annotation, registry)
+    default = (
+        parse_value_node(variable.default_value)
+        if variable.default_value is not None
+        else None
+    )
+    annotation = annotate_field_metadata(
+        annotation,
+        registry,
+        default_value_ast=(
+            ast.Constant(value=str(default)) if default is not None else None
+        ),
+    )
+
+    keywords: list[ast.keyword] = []
+    if name != field_name:
+        # A caller builds Arguments, so its aliases follow those of an input
+        registry.register_import("pydantic.Field")
+        keywords += generate_alias_keywords(field_name, name, config, registry)
+    if omittable:
+        keywords.append(nodes.keyword("default", None))
+    return nodes.field(
+        field_name,
+        annotation,
+        nodes.call("Field", keywords=keywords) if keywords else None,
+    )
+
+
+def _arguments_class(
+    o: OperationDefinitionNode,
     config: GeneratorConfig,
     plugin_config: OperationsPluginConfig,
     registry: ClassRegistry,
-) -> list[ast.Name]:
-    if plugin_config.query_bases:
-        for base in plugin_config.query_bases:
-            registry.register_import(base)
-
-        return [
-            ast.Name(id=base.split(".")[-1], ctx=ast.Load())
-            for base in plugin_config.query_bases
-        ]
-    else:
-        for base in config.object_bases:
-            registry.register_import(base)
-
-        return [
-            ast.Name(id=base.split(".")[-1], ctx=ast.Load())
-            for base in config.object_bases
-        ]
-
-
-def get_mutation_bases(
-    config: GeneratorConfig,
-    plugin_config: OperationsPluginConfig,
-    registry: ClassRegistry,
-) -> list[ast.Name]:
-    if plugin_config.mutation_bases:
-        for base in plugin_config.mutation_bases:
-            registry.register_import(base)
-
-        return [
-            ast.Name(id=base.split(".")[-1], ctx=ast.Load())
-            for base in plugin_config.mutation_bases
-        ]
-    else:
-        for base in config.object_bases:
-            registry.register_import(base)
-
-        return [
-            ast.Name(id=base.split(".")[-1], ctx=ast.Load())
-            for base in config.object_bases
-        ]
-
-
-def generate_arguments_config(
-    o: OperationType,
-    config: GeneratorConfig,
-    plugin_config: OperationsPluginConfig,
-    registry: ClassRegistry,
-) -> list[ast.Assign]:
-    config_keywords = []
-
-    if plugin_config.arguments_populate_by_name:
-        config_keywords.append(
-            ast.keyword(
-                arg="populate_by_name",
-                value=ast.Constant(value=True),
-            )
-        )
-
-    if len(config_keywords) == 0:
-        return []
-
-    registry.register_import("pydantic.ConfigDict")
-    return [
-        ast.Assign(
-            targets=[ast.Name(id="model_config", ctx=ast.Store())],
-            value=ast.Call(
-                func=ast.Name(id="ConfigDict", ctx=ast.Load()),
-                args=[],
-                keywords=config_keywords,
-            ),
-        )
+) -> ast.ClassDef:
+    body: list[ast.stmt] = [
+        _argument(variable, config, registry)
+        for variable in o.variable_definitions or ()
     ]
-
-
-def get_arguments_bases(
-    config: GeneratorConfig,
-    plugin_config: OperationsPluginConfig,
-    registry: ClassRegistry,
-) -> list[ast.Name]:
-    if plugin_config.arguments_bases:
-        for base in plugin_config.arguments_bases:
-            registry.register_import(base)
-
-        return [
-            ast.Name(id=base.split(".")[-1], ctx=ast.Load())
-            for base in plugin_config.arguments_bases
-        ]
-    else:
-        for base in config.object_bases:
-            registry.register_import(base)
-
-        return [
-            ast.Name(id=base.split(".")[-1], ctx=ast.Load())
-            for base in config.object_bases
-        ]
-
-
-def get_subscription_bases(
-    config: GeneratorConfig,
-    plugin_config: OperationsPluginConfig,
-    registry: ClassRegistry,
-) -> list[ast.Name]:
-    if plugin_config.subscription_bases:
-        for base in plugin_config.subscription_bases:
-            registry.register_import(base)
-
-        return [
-            ast.Name(id=base.split(".")[-1], ctx=ast.Load())
-            for base in plugin_config.subscription_bases
-        ]
-    else:
-        for base in config.object_bases:
-            registry.register_import(base)
-
-        return [
-            ast.Name(id=base.split(".")[-1], ctx=ast.Load())
-            for base in config.object_bases
-        ]
+    if plugin_config.arguments_populate_by_name:
+        registry.register_import("pydantic.ConfigDict")
+        by_name = nodes.keyword("populate_by_name", True)
+        body.append(
+            nodes.assign("model_config", nodes.call("ConfigDict", keywords=[by_name]))
+        )
+    bases = plugin_config.arguments_bases or config.object_bases
+    return nodes.class_def("Arguments", import_bases(bases, registry), body)
 
 
 def generate_operation(
@@ -198,253 +149,62 @@ def generate_operation(
     config: GeneratorConfig,
     plugin_config: OperationsPluginConfig,
     registry: ClassRegistry,
-) -> list[ast.AST]:
-    tree = []
+) -> list[ast.stmt]:
+    """Generate the class of an operation, after the classes its fields need."""
     if o.name is None:
         raise ValueError(
             "Operation name is required. Please provide a name for the operation."
         )
+    class_name, bases = _class_of(o, o.name.value, plugin_config, registry)
+    root = get_operation_root_type(client_schema, o)
+    scope = Scope(client_schema, config, registry, [])
 
-    # Generation means creating a class for the operation
-    if o.operation == OperationType.MUTATION:
-        class_name = registry.generate_mutation(o.name.value)
-        extra_bases = get_mutation_bases(config, plugin_config, registry)
-    elif o.operation == OperationType.SUBSCRIPTION:
-        class_name = registry.generate_subscription(o.name.value)
-        extra_bases = get_subscription_bases(config, plugin_config, registry)
-    elif o.operation == OperationType.QUERY:
-        class_name = registry.generate_query(o.name.value)
-        extra_bases = get_query_bases(config, plugin_config, registry)
-    else:
-        raise ValueError(
-            f"Unsupported operation type: {o.operation}. Supported types are: QUERY, MUTATION, SUBSCRIPTION."
-        )
-
-    x = get_operation_root_type(client_schema, o)
-    class_body_fields = []
-
-    operation_documentation = (
+    documentation = (
         inspect_operation_for_documentation(o)
         if plugin_config.extract_documentation
         else None
     )
-    if operation_documentation:
-        class_body_fields.append(
-            ast.Expr(
-                value=ast.Constant(value=operation_documentation),
-            )
-        )
-    else:
-        class_body_fields.append(
-            ast.Expr(
-                value=ast.Constant(value="No documentation found for this operation."),
-            )
-        )
-
-    # A ``__typename`` selected at the operation root gets the same Literal
-    # discriminator treatment as a nested object's. Letting it through the
-    # ordinary field path below would emit a literal ``__typename`` attribute,
-    # which python name-mangles and pydantic then drops as a private attribute.
+    body: list[ast.stmt] = [
+        nodes.docstring(documentation or "No documentation found for this operation.")
+    ]
     if any(
         isinstance(selection, FieldNode) and selection.name.value == "__typename"
         for selection in o.selection_set.selections
     ):
-        class_body_fields.append(generate_typename_field(x.name, registry, config))
+        body.append(generate_typename_field(root.name, registry, config))
 
-    operation_annotations: list[ast.AnnAssign] = []
+    fields: list[ast.AnnAssign] = []
+    for selection in non_typename_fields(o):
+        if not isinstance(selection, FieldNode):
+            raise ValueError(f"Unsupported selection set node type: {type(selection)}")
+        definition = get_field_def(client_schema, root, selection)
+        assert definition, "Couldn't find field definition"
+        generated = type_field_node(selection, class_name, definition, scope)
+        fields += [node for node in generated if isinstance(node, ast.AnnAssign)]
+        body += generated
 
-    for field_node in non_typename_fields(o):
-        if isinstance(field_node, FieldNode):
-            field_definition = get_field_def(client_schema, x, field_node)
-            assert field_definition, "Couldn't find field definition"
-
-            generated_node = type_field_node(
-                field_node,
-                class_name,
-                field_definition,
-                client_schema,
-                config,
-                tree,
-                registry,
-            )
-
-            type_annotation = generated_node[0]
-            if isinstance(type_annotation, ast.AnnAssign):
-                operation_annotations.append(type_annotation)
-            else:
-                raise ValueError(
-                    f"Expected type annotation to be of type ast.AnnAssign, got {type(type_annotation)}"
-                )
-
-            class_body_fields += generated_node
-
-        else:
-            raise ValueError(f"Unsupported selection set node type: {type(field_node)}")
-
-    if len(operation_annotations) == 1:
-        # "Has only one root operation -> Registering as a single operation"
-        registry.register_operation_single(
-            o.name.value, operation_annotations[0].annotation
-        )
+    if len(fields) == 1:
+        registry.register_operation_single(o.name.value, fields[0].annotation)
 
     if plugin_config.create_arguments:
-        arguments_body = []
+        body.append(_arguments_class(o, config, plugin_config, registry))
 
-        for v in o.variable_definitions or ():
-            is_optional = not isinstance(v.type, NonNullTypeNode) or v.default_value
-            annotation = recurse_type_annotation(v.type, registry)
-            # A NonNull variable that carries a schema default is optional on the
-            # client (the server fills the default when it is omitted), so its
-            # annotation must allow ``None`` even though the GraphQL type is NonNull.
-            if is_optional and isinstance(v.type, NonNullTypeNode):
-                registry.register_import("typing.Optional")
-                annotation = ast.Subscript(
-                    value=ast.Name(id="Optional", ctx=ast.Load()),
-                    slice=annotation,
-                    ctx=ast.Load(),
-                )
-            # Record the variable's non-null schema default as an Annotated marker
-            # (variables carry no deprecation metadata; null defaults are skipped).
-            default_python = (
-                parse_value_node(v.default_value)
-                if v.default_value is not None
-                else None
-            )
-            annotation = annotate_field_metadata(
-                annotation,
-                registry,
-                default_value_ast=(
-                    ast.Constant(value=str(default_python))
-                    if default_python is not None
-                    else None
-                ),
-            )
-            field_name = registry.generate_parameter_name(v.variable.name.value)
-            target = v.variable.name.value
-
-            if target != field_name:
-                registry.register_import("pydantic.Field")
-                # Arguments is a type the caller constructs (the generated funcs
-                # build it from a dict), so it follows the same alias policy as
-                # input types.
-                alias_keywords = generate_alias_keywords(
-                    field_name, target, config, registry
-                )
-                if is_optional:
-                    assign = ast.AnnAssign(
-                        target=ast.Name(field_name, ctx=ast.Store()),
-                        annotation=annotation,
-                        value=ast.Call(
-                            func=ast.Name(id="Field", ctx=ast.Load()),
-                            args=[],
-                            keywords=alias_keywords
-                            + [
-                                ast.keyword(
-                                    arg="default",
-                                    value=ast.Constant(value=None),
-                                ),
-                            ],
-                        ),
-                        simple=1,
-                    )
-                else:
-                    assign = ast.AnnAssign(
-                        target=ast.Name(field_name, ctx=ast.Store()),
-                        annotation=annotation,
-                        value=ast.Call(
-                            func=ast.Name(id="Field", ctx=ast.Load()),
-                            args=[],
-                            keywords=alias_keywords,
-                        ),
-                        simple=1,
-                    )
-            else:
-                if is_optional:
-                    assign = ast.AnnAssign(
-                        target=ast.Name(field_name, ctx=ast.Store()),
-                        annotation=annotation,
-                        value=ast.Call(
-                            func=ast.Name(id="Field", ctx=ast.Load()),
-                            args=[],
-                            keywords=[
-                                ast.keyword(
-                                    arg="default",
-                                    value=ast.Constant(value=None),
-                                ),
-                            ],
-                        ),
-                        simple=1,
-                    )
-                else:
-                    assign = ast.AnnAssign(
-                        target=ast.Name(field_name, ctx=ast.Store()),
-                        annotation=annotation,
-                        simple=1,
-                    )
-
-            arguments_body += [assign]
-
-        arguments_body += generate_arguments_config(
-            o.operation, config, plugin_config, registry
-        )
-
-        class_body_fields += [
-            ast.ClassDef(
-                "Arguments",
-                bases=merge_bases_sequences(
-                    get_arguments_bases(config, plugin_config, registry=registry)
-                ),
-                decorator_list=[],
-                keywords=[],
-                type_params=[],
-                body=arguments_body or [ast.Pass()],
-            )
-        ]
-
-    meta_body: list[ast.stmt] = [
-        ast.Assign(
-            targets=[ast.Name(id="document", ctx=ast.Store())],
-            value=generate_document(o, registry),
-        ),
-    ]
+    meta: list[ast.stmt] = [nodes.assign("document", generate_document(o, registry))]
     if config.domain:
-        meta_body += [
-            ast.Assign(
-                targets=[ast.Name(id="domain", ctx=ast.Store())],
-                value=ast.Constant(value=str(config.domain)),
-            )
-        ]
+        meta.append(nodes.assign("domain", ast.Constant(value=str(config.domain))))
+    body.append(nodes.class_def("Meta", [], meta))
+    body += generate_pydantic_config(GraphQLTypes(o.operation.value), config, registry)
 
-    class_body_fields += [
-        ast.ClassDef(
-            "Meta",
-            bases=[],
-            decorator_list=[],
-            keywords=[],
-            body=meta_body,
-            type_params=[],
+    return [
+        *scope.tree,
+        nodes.class_def(
+            class_name, import_bases(bases or config.object_bases, registry), body
         ),
     ]
-
-    tree.append(
-        ast.ClassDef(
-            class_name,
-            bases=merge_bases_sequences(extra_bases),
-            decorator_list=[],
-            keywords=[],
-            type_params=[],
-            body=merge_body_sequences(
-                class_body_fields,
-                generate_pydantic_config(o.operation, config, registry),
-            ),
-        )
-    )
-
-    return tree
 
 
 class OperationsPlugin(Plugin):
-    """ " Generate operations as classes
+    """Generate operations as classes
 
     This plugin created classes for operations. It will scan your documents and create classes for each operation.
     The class will have a `document` attribute that contains the query document, as well as contained "Arguments" class
