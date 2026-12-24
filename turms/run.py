@@ -701,8 +701,11 @@ def generate_ast(
 
     for plugin in plugins:
         try:
+            forward = set(registry.forward_references)
             generated = plugin.generate_ast(schema, config, registry)
-            if getattr(plugin, "models", True):
+            if not getattr(plugin, "models", True):
+                registry.forward_references = forward  # only a model is rebuilt
+            else:
                 inputs = set(registry.inputtype_class_map.values())
                 for node in generated:
                     if isinstance(node, ast.ClassDef):

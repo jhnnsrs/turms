@@ -2088,14 +2088,6 @@
         ],
         "./turms/plugins/strawberry.py": [
             {
-                "code": "reportArgumentType",
-                "range": {
-                    "startColumn": 34,
-                    "endColumn": 39,
-                    "lineCount": 1
-                }
-            },
-            {
                 "code": "reportAssignmentType",
                 "range": {
                     "startColumn": 55,

@@ -300,7 +300,7 @@ class ClassRegistry:
                         )
                     # Not taken yet: most of them are never imported
                     class_map[typename] = external.names.get(typename) or free_name(
-                        self._styled(typename, style), ()
+                        self.styled(typename, style), ()
                     )
                     self.external_module_map[typename] = external.module
 
@@ -480,17 +480,17 @@ class ClassRegistry:
     def get_operation_single_or_none(self, operation_name: str) -> ast.expr | None:
         return self.operation_single_operation_map.get(operation_name)
 
-    def _class_name(self, kind: str, name: str, style: str) -> str:
+    def _class_name(self, kind: str, name: str, style: str | None = None) -> str:
         """The class of something in the schema or the documents: always the same, and no
         other one's."""
         if (kind, name) not in self._class_names:
             self._class_names[kind, name] = found = free_name(
-                self._styled(name, style), self._taken
+                self.styled(name, style) if style else name, self._taken
             )
             self._taken.add(found)
         return self._class_names[kind, name]
 
-    def _styled(self, name: str, style: str) -> str:
+    def styled(self, name: str, style: str) -> str:
         for styler in self.stylers:
             name = getattr(styler, style)(name)
         return name
@@ -598,6 +598,9 @@ class ClassRegistry:
         # The map, not the freshly styled name: they agree unless an override
         # renamed the class, and then the map is the one that is right.
         return ast.Name(id=self.enum_class_map[typename], ctx=ast.Load())
+
+    def style_directive_class(self, name: str) -> str:
+        return self._class_name("directive", name)
 
     def style_objecttype_class(self, typename: str) -> str:
         return self._class_name("type", typename, "style_object_name")

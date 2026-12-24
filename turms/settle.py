@@ -16,7 +16,7 @@ from turms.names import free_name
 from turms.registry import ClassRegistry
 from turms.utils import generate_alias_keywords
 
-_BUILTINS = {"str", "int", "float", "bool", "list", "dict", "tuple", "object"}
+BUILTINS = {"str", "int", "float", "bool", "list", "dict", "tuple", "object"}
 #: What a model needs to be one. Pydantic only warns of the older ``copy`` or ``json``.
 _MODEL = {name for name in dir(BaseModel) if name.startswith("model_")}
 
@@ -36,11 +36,11 @@ def _quotes(annotation: ast.AST) -> Iterator[ast.Constant]:
             yield from _quotes(child)
 
 
-def _read(expression: ast.AST) -> set[str]:
+def names_read(expression: ast.AST) -> set[str]:
     """The names an expression reads, also inside its forward references."""
     names = {n.id for n in ast.walk(expression) if isinstance(n, ast.Name)}
     for quote in _quotes(expression):
-        names |= _read(nodes.parsed(str(quote.value)))
+        names |= names_read(nodes.parsed(str(quote.value)))
     return names
 
 
@@ -56,10 +56,10 @@ class _Qualifier(ast.NodeTransformer):
         return ast.Attribute(value=nodes.ref("builtins"), attr=node.id, ctx=ast.Load())
 
 
-def _qualified(annotation: ast.expr, names: set[str]) -> ast.expr:
+def qualified(annotation: ast.expr, names: set[str]) -> ast.expr:
     for quote in _quotes(annotation):
         source = nodes.parsed(str(quote.value))
-        if _read(source) & names:
+        if names_read(source) & names:
             quote.value = ast.unparse(_Qualifier(names).visit(source))
     return _Qualifier(names).visit(annotation)
 
@@ -131,14 +131,14 @@ def _settle_methods(node: ast.ClassDef, registry: ClassRegistry) -> None:
     names = {method.name for method in methods}
 
     def visible(annotation: ast.expr | None) -> ast.expr | None:
-        hidden = _read(annotation) & names if annotation else None
+        hidden = names_read(annotation) & names if annotation else None
         if not annotation or not hidden:
             return annotation
-        if hidden & _BUILTINS:
+        if hidden & BUILTINS:
             registry.register_import("builtins")
-            annotation = _qualified(annotation, hidden & _BUILTINS)
+            annotation = qualified(annotation, hidden & BUILTINS)
         # As a string it is not read when the class is made
-        return nodes.quoted(annotation) if hidden - _BUILTINS else annotation
+        return nodes.quoted(annotation) if hidden - BUILTINS else annotation
 
     for method in methods:
         method.returns = visible(method.returns)
@@ -179,12 +179,14 @@ def settle_class(
     # A default is a name in the body of the class, where the annotations are read
     read: set[str] = set()
     for field, _ in fields:
-        read |= _read(field.annotation) | _read(field.value or ast.Constant(None))
+        read |= names_read(field.annotation) | names_read(
+            field.value or ast.Constant(None)
+        )
     hidden = {t.id for f, t in fields if f.value is not None} & read
-    if builtin := hidden & _BUILTINS:
+    if builtin := hidden & BUILTINS:
         registry.register_import("builtins")
         for field, _ in fields:
-            field.annotation = _qualified(field.annotation, builtin)
+            field.annotation = qualified(field.annotation, builtin)
 
     inner_names = {
         s.name for s in node.body if isinstance(s, (ast.ClassDef, ast.FunctionDef))
