@@ -23,7 +23,7 @@ from pydantic_settings import SettingsConfigDict
 from turms.config import GeneratorConfig, GraphQLTypes
 from turms.errors import GenerationError
 from turms.plugins.base import Plugin, PluginConfig, rename_deprecated_keys
-from turms.recurse import type_field_node
+from turms.recurse import catch_bases_of_spreads, type_field_node
 from turms.registry import ClassRegistry
 from turms.schema_lookup import get_field_def
 from turms.utils import (
@@ -358,8 +358,9 @@ def generate_fragment(
         catch_class = ast.ClassDef(
             catch_class_name,
             bases=[
-                ast.Name(id=mother_class_name, ctx=ast.Load())
-            ],  # Todo: fill with base
+                *catch_bases_of_spreads(sub_nodes, type, client_schema, registry),
+                ast.Name(id=mother_class_name, ctx=ast.Load()),
+            ],
             decorator_list=[],
             keywords=[],
             type_params=[],

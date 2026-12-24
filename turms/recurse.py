@@ -1,4 +1,5 @@
 import ast
+from collections.abc import Sequence
 from typing import Any, TypeAlias, cast
 
 from graphql import GraphQLSchema, GraphQLWrappingType
@@ -6,6 +7,7 @@ from graphql.language.ast import (
     FieldNode,
     FragmentSpreadNode,
     InlineFragmentNode,
+    SelectionNode,
 )
 from graphql.type.definition import (
     GraphQLEnumType,
@@ -456,6 +458,7 @@ def recurse_annotation(
             catch_all_class = ast.ClassDef(
                 catch_all_class_name,
                 bases=merge_bases_sequences(
+                    catch_bases_of_spreads(sub_nodes, type, client_schema, registry),
                     [ast.Name(id=mother_class_name, ctx=ast.Load())],
                     get_interface_bases(config, registry),
                 ),  # Todo: fill with base
@@ -771,6 +774,31 @@ BoundType: TypeAlias = (
     | GraphQLEnumType
     | GraphQLWrappingType[Any]
 )
+
+
+def catch_bases_of_spreads(
+    selections: Sequence[SelectionNode],
+    type: GraphQLInterfaceType,
+    client_schema: GraphQLSchema,
+    registry: ClassRegistry,
+) -> list[ast.Name]:
+    """The catch-all classes of the fragments spread on an interface.
+
+    A member the schema did not know when the code was generated still answers what
+    is selected of the interface itself, so its catch-all has those fields too.
+    """
+    bases: list[ast.Name] = []
+    for node in selections:
+        if not isinstance(node, FragmentSpreadNode):
+            continue
+        on_type = registry.get_fragment_type(node.name.value)
+        if on_type is type or (
+            isinstance(on_type, GraphQLInterfaceType)
+            and client_schema.is_sub_type(on_type, type)
+        ):
+            name = registry.style_fragment_class(node.name.value)
+            bases.append(ast.Name(id=f"{name}Catch", ctx=ast.Load()))
+    return bases
 
 
 def type_field_node(
