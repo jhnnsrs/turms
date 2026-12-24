@@ -18,7 +18,6 @@ from graphql import (
 from pydantic import ValidationError
 from rich import get_console
 
-from turms.annotations import modernize_annotations, quote_signatures
 from turms.config import (
     ConfigProxy,
     GeneratorConfig,
@@ -695,9 +694,6 @@ def generate_ast(
         finalize = getattr(plugin, "finalize", None)  # duck-typed plugins may lack it
         if finalize:
             finalize(config, registry)
-
-    global_tree = modernize_annotations(global_tree, config, registry)
-    global_tree = quote_signatures(global_tree)
 
     if config.defer_build:
         defer_models(global_tree, registry)

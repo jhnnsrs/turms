@@ -41,7 +41,6 @@ from graphql import (
 from graphql.language.ast import DocumentNode, FieldNode, NameNode, Node
 
 from turms import nodes
-from turms.annotations import list_label, optional_label
 from turms.config import GeneratorConfig
 from turms.errors import (  # noqa: F401  (re-exported: see note below)
     # These four live in turms.errors alongside the rest of the hierarchy, but
@@ -220,7 +219,6 @@ def generate_typename_field(
     """Generates the typename field a specific type, this will be used to determine the type of the object in the response"""
 
     registry.register_import("pydantic.Field")
-    registry.register_import("typing.Optional")
     registry.register_import("typing.Literal")
 
     keywords = [
@@ -298,8 +296,6 @@ def generate_generic_typename_field(
     """Generates the typename field a specific type, this will be used to determine the type of the object in the response"""
 
     registry.register_import("pydantic.Field")
-    registry.register_import("typing.Optional")
-    registry.register_import("typing.Literal")
 
     keywords = [
         ast.keyword(arg="alias", value=ast.Constant(value="__typename")),
@@ -624,12 +620,11 @@ def recurse_type_annotation(
 
     annotation: ast.expr
     if isinstance(type, ListTypeNode):
-        registry.register_import("typing.List")
-        annotation = nodes.subscript(
-            "List",
+        annotation = nodes.list_of(
             recurse_type_annotation(
                 type.type, registry, overwrite_final=overwrite_final
             ),
+            registry,
         )
     elif isinstance(overwrite_final, str):
         annotation = nodes.ref(overwrite_final)
@@ -658,12 +653,11 @@ def recurse_outputtype_annotation(
 
     annotation: ast.expr
     if isinstance(type, GraphQLList):
-        registry.register_import("typing.List")
-        annotation = nodes.subscript(
-            "List",
+        annotation = nodes.list_of(
             recurse_outputtype_annotation(
                 type.of_type, registry, overwrite_final=overwrite_final
             ),
+            registry,
         )
     elif isinstance(type, GraphQLEnumType):
         annotation = registry.reference_enum(type.name, "", allow_forward=False)
@@ -674,6 +668,16 @@ def recurse_outputtype_annotation(
         annotation = nodes.ref(overwrite_final)
 
     return nodes.optional(annotation, registry) if optional else annotation
+
+
+def optional_label(label: str, config: GeneratorConfig) -> str:
+    """Spells an optional type for the docstrings."""
+    return f"{label} | None" if config.use_union_operator else f"Optional[{label}]"
+
+
+def list_label(label: str, config: GeneratorConfig) -> str:
+    """Spells a list type for the docstrings."""
+    return f"list[{label}]" if config.use_builtin_generics else f"List[{label}]"
 
 
 def recurse_outputtype_label(

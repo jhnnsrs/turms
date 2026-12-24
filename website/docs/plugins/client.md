@@ -30,8 +30,14 @@ With `group_by` the operations become one mixin per group, and `clients` are mad
 
 ```python
 class BeastReadOperations: ...
+
+
 class BeastWriteOperations: ...
+
+
 class BeastApi(BeastReadOperations, BeastWriteOperations): ...
+
+
 class BeastReader(BeastReadOperations): ...
 ```
 

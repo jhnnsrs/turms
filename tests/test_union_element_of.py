@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from graphql import parse
 
-from turms.config import GeneratorConfig
+from turms.config import GeneratorConfig, PythonType
 from turms.errors import GenerationError
 from turms.plugins.inputs import InputsPlugin, InputsPluginConfig
 from turms.plugins.objects import ObjectsPlugin
@@ -137,7 +137,7 @@ def test_members_and_discriminated_union(tmp_path: Path) -> None:
 def test_a_shorthand_for_a_member(tmp_path: Path) -> None:
     """It is turned into the member before the tag is looked for, wherever the union stands."""
     config = InputsPluginConfig(
-        union_coercions={"TransformInput": "tests.utils.scale_of"}
+        union_coercions={"TransformInput": PythonType("tests.utils.scale_of")}
     )
     unit_test_with(
         _generate(tmp_path, inputs=InputsPlugin(config=config)),
@@ -160,7 +160,9 @@ def test_a_shorthand_for_a_member(tmp_path: Path) -> None:
 
 def test_a_shorthand_for_no_union_is_refused(tmp_path: Path) -> None:
     config = InputsPluginConfig(
-        union_coercions={"CreateTransformationInput": "tests.utils.scale_of"}
+        union_coercions={
+            "CreateTransformationInput": PythonType("tests.utils.scale_of")
+        }
     )
     with pytest.raises(GenerationError, match="no input is a @unionElementOf"):
         _generate(tmp_path, inputs=InputsPlugin(config=config))

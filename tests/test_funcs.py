@@ -247,4 +247,4 @@ def test_a_required_list_is_returned_as_a_list() -> None:
         GraphQLNonNull(GraphQLList(GraphQLNonNull(GraphQLString))),
         ClassRegistry(GeneratorConfig(), [], print_logger),
     )
-    assert ast.unparse(returned) == "List[str]"
+    assert ast.unparse(returned) == "list[str]"

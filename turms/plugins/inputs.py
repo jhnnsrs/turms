@@ -133,11 +133,9 @@ def generate_input_annotation(
             and GraphQLTypes.INPUT in freeze.types
             and freeze.convert_list_to_tuple
         ):
-            registry.register_import("typing.Tuple")
-            annotation = nodes.subscript("Tuple", item, ast.Constant(value=...))
+            annotation = nodes.tuple_of(item, registry)
         else:
-            registry.register_import("typing.List")
-            annotation = nodes.subscript("List", item)
+            annotation = nodes.list_of(item, registry)
     else:
         raise NotImplementedError(f"Unknown input type {repr(type)}")
 
@@ -253,9 +251,9 @@ def generate_typed_init(
         )
         coercible = plugin_config.coercible_fields.get(f"{type.name}.{value_key}")
         if coercible:
-            registry.register_import(coercible)
-            registry.register_import("typing.Union")
-            annotation = nodes.subscript("Union", annotation, nodes.ref(coercible))
+            annotation = nodes.union(
+                [annotation, nodes.imported(coercible, registry)], registry
+            )
         if omittable and isinstance(value.type, GraphQLNonNull):
             annotation = nodes.optional(annotation, registry)
         exact = generate_input_field_annotation(
@@ -275,6 +273,10 @@ def generate_typed_init(
     registry.register_import("typing.TYPE_CHECKING")
     registry.register_import("typing.TypeVar")
     registry.register_builtin("_signature_only")
+    for param in params:
+        # Nothing reads them at runtime, where evaluating them costs time and may fail
+        if param.annotation is not None:
+            param.annotation = nodes.quoted(param.annotation)
     receiver = "self"
     while any(param.arg == receiver for param in params):
         receiver += "_"
@@ -523,27 +525,6 @@ def _snake(name: str) -> str:
     return re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", interim).lower()
 
 
-def generate_union_alias(
-    alias_name: str, member_names: list[str], registry: ClassRegistry
-) -> ast.Assign:
-    if len(member_names) == 1:
-        value = ast.Name(id=member_names[0], ctx=ast.Load())
-    else:
-        registry.register_import("typing.Union")
-        value = ast.Subscript(
-            value=ast.Name("Union", ctx=ast.Load()),
-            slice=ast.Tuple(
-                elts=[ast.Name(id=name, ctx=ast.Load()) for name in member_names],
-                ctx=ast.Load(),
-            ),
-            ctx=ast.Load(),
-        )
-    return ast.Assign(
-        targets=[ast.Name(id=alias_name, ctx=ast.Store())],
-        value=value,
-    )
-
-
 def generate_oneof_wrapper_input(
     key: str,
     type: GraphQLInputObjectType,
@@ -615,7 +596,9 @@ def generate_oneof_wrapper_input(
         )
 
     alias_name = registry.generate_inputtype(key)
-    tree.append(generate_union_alias(alias_name, member_names, registry))
+    tree.append(
+        nodes.assign(alias_name, nodes.union(nodes.refs(member_names), registry))
+    )
     return tree
 
 
@@ -640,13 +623,11 @@ def generate_oneof_direct_union(
         f"{classname}: {value_key!r}"
         for value_key, classname in member_classnames.items()
     )
-    union = ", ".join(dict.fromkeys(member_classnames.values()))
-    if len(member_classnames) > 1:
-        registry.register_import("typing.Union")
-        union = f"Union[{union}]"
+    classes = nodes.refs(dict.fromkeys(member_classnames.values()))
+    union = ast.unparse(nodes.union(classes, registry))
+    wire = ast.unparse(nodes.dict_of(nodes.ref("object"), registry))
 
     registry.register_import("typing.Annotated")
-    registry.register_import("typing.Dict")
     registry.register_import("pydantic.WrapSerializer")
     registry.register_import("pydantic.SerializerFunctionWrapHandler")
 
@@ -654,7 +635,7 @@ def generate_oneof_direct_union(
         f'''
         def {serializer_name}(
             value: {union}, handler: SerializerFunctionWrapHandler
-        ) -> Dict[str, object]:
+        ) -> {wire}:
             """Wire serializer for the @oneOf input '{type.name}': wraps the
             serialized member under its field tag."""
             tags = {{{tags}}}
@@ -783,7 +764,7 @@ def _discriminated_union(
         registry.register_import(coercion)
         registry.register_import("pydantic.BeforeValidator")
         notes.append(nodes.call("BeforeValidator", nodes.ref(coercion)))
-    members = nodes.union(unions.members[type.name], registry, collapse=False)
+    members = nodes.union(nodes.refs(unions.members[type.name]), registry)
     return nodes.assign(
         registry.generate_inputtype(type.name),
         nodes.subscript("Annotated", members, *notes),

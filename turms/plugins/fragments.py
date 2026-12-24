@@ -376,7 +376,7 @@ def _union_fragment(
     registry.register_union_fragment_members(f.name.value, members)
 
     scope.tree.append(
-        nodes.assign(name, nodes.union([*members.values()], registry, collapse=False))
+        nodes.assign(name, nodes.union(nodes.refs(members.values()), registry))
     )
     if type.description and plugin_config.extract_documentation:
         scope.tree.append(nodes.docstring(type.description))

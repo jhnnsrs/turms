@@ -2,8 +2,10 @@
 
 import ast
 from collections.abc import Iterable, Sequence
+from typing import TYPE_CHECKING
 
-from turms.registry import ClassRegistry
+if TYPE_CHECKING:
+    from turms.registry import ClassRegistry
 
 
 def ref(name: str) -> ast.Name:
@@ -21,23 +23,96 @@ def subscript(of: str, *items: ast.expr) -> ast.Subscript:
     return ast.Subscript(value=ref(of), slice=inner, ctx=ast.Load())
 
 
-def optional(annotation: ast.expr, registry: ClassRegistry) -> ast.Subscript:
-    registry.register_import("typing.Optional")
-    return subscript("Optional", annotation)
+def parsed(source: str) -> ast.expr:
+    return ast.parse(source, mode="eval").body
 
 
-def union(
-    members: Sequence[str], registry: ClassRegistry, collapse: bool = True
-) -> ast.expr:
-    """The union of these classes; of a single one the class, if it may ``collapse``."""
-    if len(members) == 1 and collapse:
-        return ref(members[0])
-    registry.register_import("typing.Union")
-    return ast.Subscript(
-        value=ref("Union"),
-        slice=ast.Tuple(elts=[*refs(members)], ctx=ast.Load()),
-        ctx=ast.Load(),
-    )
+#: What python 3.9 has a builtin for (PEP 585).
+_BUILTINS = {
+    "typing.List": "list",
+    "typing.Dict": "dict",
+    "typing.Tuple": "tuple",
+    "typing.Set": "set",
+    "typing.FrozenSet": "frozenset",
+    "typing.Type": "type",
+}
+
+
+def imported(path: str, registry: "ClassRegistry") -> ast.Name:
+    """The name of what is imported from ``path``: ``list`` for ``typing.List``, if the
+    target python has it."""
+    if registry.config.use_builtin_generics and path in _BUILTINS:
+        return ref(_BUILTINS[path])
+    registry.register_import(path)
+    return ref(path)
+
+
+def _generic(path: str, registry: "ClassRegistry", *items: ast.expr) -> ast.Subscript:
+    return subscript(imported(path, registry).id, *items)
+
+
+def list_of(item: ast.expr, registry: "ClassRegistry") -> ast.Subscript:
+    return _generic("typing.List", registry, item)
+
+
+def tuple_of(item: ast.expr, registry: "ClassRegistry") -> ast.Subscript:
+    """A tuple of any length."""
+    return _generic("typing.Tuple", registry, item, ast.Constant(value=...))
+
+
+def dict_of(value: ast.expr, registry: "ClassRegistry") -> ast.Subscript:
+    """A dict with strings as its keys."""
+    return _generic("typing.Dict", registry, ref("str"), value)
+
+
+def _quoted(annotation: ast.expr) -> str | None:
+    """The source of an annotation that is a string, like the forward reference ``'Country'``."""
+    if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
+        return annotation.value
+    return None
+
+
+def _joined(members: Sequence[ast.expr]) -> ast.expr:
+    """``a | b | c``: one string if any of them is, as ``'Country' | None`` raises."""
+    if any(_quoted(member) is not None for member in members):
+        sources = (_quoted(member) or ast.unparse(member) for member in members)
+        return ast.Constant(value=" | ".join(sources))
+    joined = members[0]
+    for member in members[1:]:
+        joined = ast.BinOp(left=joined, op=ast.BitOr(), right=member)
+    return joined
+
+
+def optional(annotation: ast.expr, registry: "ClassRegistry") -> ast.expr:
+    if registry.config.use_union_operator:
+        return _joined([annotation, ast.Constant(value=None)])
+    return _generic("typing.Optional", registry, annotation)
+
+
+def union(members: Sequence[ast.expr], registry: "ClassRegistry") -> ast.expr:
+    if len(members) == 1:
+        return members[0]
+    if registry.config.use_union_operator:
+        return _joined(members)
+    return _generic("typing.Union", registry, *members)
+
+
+class _Unquoter(ast.NodeTransformer):
+    """Turns the forward references inside an annotation back into plain names."""
+
+    def visit_Subscript(self, node: ast.Subscript) -> ast.AST:
+        if isinstance(node.value, ast.Name) and node.value.id == "Literal":
+            return node  # its strings are values
+        return self.generic_visit(node)
+
+    def visit_Constant(self, node: ast.Constant) -> ast.AST:
+        source = _quoted(node)
+        return node if source is None else parsed(source)
+
+
+def quoted(annotation: ast.expr) -> ast.Constant:
+    """The whole annotation as one string."""
+    return ast.Constant(value=ast.unparse(_Unquoter().visit(annotation)))
 
 
 def docstring(text: str) -> ast.Expr:
@@ -70,13 +145,16 @@ def assign(name: str, value: ast.expr) -> ast.Assign:
 
 
 def class_def(
-    name: str, bases: Sequence[ast.expr], body: Sequence[ast.stmt]
+    name: str,
+    bases: Sequence[ast.expr],
+    body: Sequence[ast.stmt],
+    decorators: Sequence[ast.expr] = (),
 ) -> ast.ClassDef:
     return ast.ClassDef(
         name,
         bases=[*bases],
         keywords=[],
         body=[*body] or [ast.Pass()],
-        decorator_list=[],
+        decorator_list=[*decorators],
         type_params=[],
     )

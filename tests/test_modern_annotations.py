@@ -185,7 +185,7 @@ def test_scalar_definition_from_other_module_is_not_rewritten() -> None:
 # the generated code has to actually run
 # --------------------------------------------------------------------------- #
 
-MODERN = {"type_annotation_style": "modern"}
+MODERN: dict[str, Any] = {"type_annotation_style": "modern"}
 
 FUNCS = FuncsPlugin(
     config=FuncsPluginConfig(

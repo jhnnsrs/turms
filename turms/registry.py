@@ -21,6 +21,7 @@ from graphql import (
     value_from_ast,
 )
 
+from turms import nodes
 from turms.config import GeneratorConfig, LogFunction
 from turms.errors import (
     NoEnumFound,
@@ -43,7 +44,7 @@ SCALAR_DEFAULTS: dict[str, str] = {
 # The builtins generated into the output module (unless the user overrides
 # them via config). Authored as source and parsed to AST for clarity. Every
 # argument and return is annotated (no Any), so the generated module passes a
-# strict lint. They are emitted past the annotation modernizer: an annotation
+# strict lint. An annotation
 # naming the class itself is quoted, and one spelled with ``|`` is quoted where
 # the target python predates PEP 604 (see ``ClassRegistry.generate_builtins``).
 _GRAPHQL_DEFAULT_SRC = """
@@ -833,11 +834,6 @@ class ClassRegistry:
 
         self._imports.add(name)
 
-    def unregister_import(self, name: str) -> None:
-        """Drops a previously registered import (e.g. an annotation rewrite made
-        it obsolete). A no-op if it was never registered."""
-        self._imports.discard(name)
-
     @property
     def registered_imports(self) -> set[str]:
         return set(self._imports)
@@ -1033,12 +1029,8 @@ class ClassRegistry:
         if scalar_type in self.scalar_map:
             python_type = self.scalar_map[scalar_type]
             if "." in python_type:
-                # We make the assumption that the scalar type is a fully qualified class name
-                self.register_import(python_type)
-
-            return ast.Name(
-                id=python_type.split(".")[-1], ctx=ast.Load()
-            )  # That results only in the class name (also in the case of a builtin)
+                return nodes.imported(python_type, self)
+            return nodes.ref(python_type)
 
         raise NoScalarFound(
             f"No python equivalent found for {scalar_type}. Please define in scalar_definitions"
@@ -1058,28 +1050,26 @@ _SCALAR_CLASS_VAR_TYPES = {
 }
 
 
-def _class_var_annotation(type_: GraphQLInputType, registry: "ClassRegistry") -> str:
+def _class_var_annotation(
+    type_: GraphQLInputType, registry: "ClassRegistry"
+) -> ast.expr:
     """The annotation of a class variable holding a value of the GraphQL input type ``type_``."""
-    nullable = not is_non_null_type(type_)
     inner = get_nullable_type(type_)
+    annotation: ast.expr
     if is_list_type(inner):
-        registry.register_import("typing.Tuple")
-        annotation = f"Tuple[{_class_var_annotation(inner.of_type, registry)}, ...]"
+        item = _class_var_annotation(inner.of_type, registry)
+        annotation = nodes.tuple_of(item, registry)
     elif is_enum_type(inner):
-        annotation = "str"
+        annotation = nodes.ref("str")
     elif is_input_object_type(inner):
-        registry.register_import("typing.Dict")
-        registry.register_import("typing.Any")
-        annotation = "Dict[str, Any]"
+        annotation = nodes.dict_of(nodes.imported("typing.Any", registry), registry)
+    elif str(inner) in _SCALAR_CLASS_VAR_TYPES:
+        annotation = nodes.ref(_SCALAR_CLASS_VAR_TYPES[str(inner)])
     else:
-        annotation = _SCALAR_CLASS_VAR_TYPES.get(inner.name)
-        if annotation is None:
-            registry.register_import("typing.Any")
-            annotation = "Any"
-    if nullable:
-        registry.register_import("typing.Optional")
-        return f"Optional[{annotation}]"
-    return annotation
+        annotation = nodes.imported("typing.Any", registry)
+    if is_non_null_type(type_):
+        return annotation
+    return nodes.optional(annotation, registry)
 
 
 def _frozen(value: object) -> object:

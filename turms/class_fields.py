@@ -46,13 +46,16 @@ from typing import (
     Any,
     ClassVar,
     Literal,
+    cast,
 )
 
 from graphql import (
     DirectiveNode,
     FragmentDefinitionNode,
     GraphQLArgument,
+    GraphQLNamedInputType,
     GraphQLNamedType,
+    GraphQLNonNull,
     GraphQLSchema,
     OperationDefinitionNode,
     get_named_type,
@@ -65,6 +68,7 @@ from pydantic import (
     model_validator,
 )
 
+from turms import nodes
 from turms.errors import GenerationError, RegistryError
 from turms.helpers import import_string
 
@@ -220,7 +224,7 @@ class TypeDirectiveCollector(_DirectiveCollector):
 
         argument = self._argument(schema, registry)
         return (
-            _class_var_annotation(argument.type, registry)
+            ast.unparse(_class_var_annotation(argument.type, registry))
             if argument is not None
             else "bool"
         )
@@ -266,15 +270,9 @@ class RootFieldDirectiveCollector(_DirectiveCollector):
     required: bool = True
 
     def element_annotation(self, schema: GraphQLSchema, registry: ClassRegistry) -> str:
-        from graphql import GraphQLNonNull
-
-        from turms.registry import _class_var_annotation
-
         argument = self._argument(schema, registry)
         assert argument is not None
-        return _class_var_annotation(
-            GraphQLNonNull(get_named_type(argument.type)), registry
-        )
+        return _named_annotation(argument, registry)
 
     def default_combine(self, schema: GraphQLSchema) -> str:
         return "union"
@@ -336,15 +334,9 @@ class OperationDirectiveCollector(_DirectiveCollector):
     reads_schema: ClassVar[bool] = False
 
     def element_annotation(self, schema: GraphQLSchema, registry: ClassRegistry) -> str:
-        from graphql import GraphQLNonNull
-
-        from turms.registry import _class_var_annotation
-
         argument = self._argument(schema, registry)
         assert argument is not None
-        return _class_var_annotation(
-            GraphQLNonNull(get_named_type(argument.type)), registry
-        )
+        return _named_annotation(argument, registry)
 
     def default_combine(self, schema: GraphQLSchema) -> str:
         return "union"
@@ -371,6 +363,14 @@ class OperationDirectiveCollector(_DirectiveCollector):
                 _directive_value(application, self.argument, argument)
             )
         )
+
+
+def _named_annotation(argument: GraphQLArgument, registry: ClassRegistry) -> str:
+    """The annotation of one value of an argument that may be a list of them."""
+    from turms.registry import _class_var_annotation
+
+    named = cast("GraphQLNamedInputType", get_named_type(argument.type))
+    return ast.unparse(_class_var_annotation(GraphQLNonNull(named), registry))
 
 
 def _directive_value(
@@ -514,10 +514,10 @@ class ClassField(BaseModel):
         if self.kind is None:
             element = self._collector.element_annotation(schema, registry)
             if sequence:
-                registry.register_import("typing.Tuple")
+                annotation = nodes.tuple_of(nodes.parsed(element), registry)
                 return (
                     self.name,
-                    f"Tuple[{element}, ...]",
+                    ast.unparse(annotation),
                     repr(_items(self.name, value)),
                 )
             return self.name, registry._literal_or(element, value), repr(value)

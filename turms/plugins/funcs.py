@@ -229,10 +229,10 @@ def generate_input_annotation(
     annotation: ast.expr
     if isinstance(type, GraphQLScalarType):
         coercible = plugin_config.coercible_scalars.get(type.name)
-        if coercible:
-            registry.register_import(coercible)
         annotation = (
-            nodes.ref(coercible) if coercible else registry.reference_scalar(type.name)
+            nodes.imported(coercible, registry)
+            if coercible
+            else registry.reference_scalar(type.name)
         )
     elif isinstance(type, GraphQLInputObjectType):
         annotation = registry.reference_inputtype(
@@ -295,9 +295,9 @@ def coercible_input_union(
 ) -> ast.expr:
     """Builds ``Union[<InputType>, <coercible>]``: the input model reference with
     the additionally accepted (coercible) python type unioned onto it."""
-    registry.register_import(coercible)
-    registry.register_import("typing.Union")
-    return nodes.subscript("Union", inputtype_reference, nodes.ref(coercible))
+    return nodes.union(
+        [inputtype_reference, nodes.imported(coercible, registry)], registry
+    )
 
 
 def generate_variable_annotation(
@@ -315,9 +315,10 @@ def generate_variable_annotation(
 
     scalar_coercible = plugin_config.coercible_scalars.get(name)
     if scalar_coercible:
-        registry.register_import(scalar_coercible)
         return recurse_type_annotation(
-            type_node, registry, overwrite_final=scalar_coercible.split(".")[-1]
+            type_node,
+            registry,
+            overwrite_final=nodes.imported(scalar_coercible, registry),
         )
 
     input_coercible = plugin_config.coercible_inputs.get(name)
@@ -335,8 +336,7 @@ def generate_variable_annotation(
 def unset_union_annotation(annotation: ast.expr, registry: ClassRegistry) -> ast.expr:
     """Wraps a parameter annotation in ``Union[<annotation>, UnsetType]`` so the
     UNSET default is part of the parameter's type."""
-    registry.register_import("typing.Union")
-    return nodes.subscript("Union", annotation, registry.reference_unset_type())
+    return nodes.union([annotation, registry.reference_unset_type()], registry)
 
 
 def dict_str_object_annotation(registry: ClassRegistry) -> ast.expr:
@@ -354,23 +354,8 @@ def dict_str_object_annotation(registry: ClassRegistry) -> ast.expr:
     generated function and turns the annotation into a reference to that parameter rather than
     the type. Qualifying it is the only spelling no field name can capture.
     """
-    registry.register_import("typing.Dict")
     registry.register_import("builtins")
-    return ast.Subscript(
-        value=ast.Name(id="Dict", ctx=ast.Load()),
-        slice=ast.Tuple(
-            elts=[
-                ast.Name(id="str", ctx=ast.Load()),
-                ast.Attribute(
-                    value=ast.Name(id="builtins", ctx=ast.Load()),
-                    attr="object",
-                    ctx=ast.Load(),
-                ),
-            ],
-            ctx=ast.Load(),
-        ),
-        ctx=ast.Load(),
-    )
+    return nodes.dict_of(nodes.parsed("builtins.object"), registry)
 
 
 #: Kept for third-party plugins that imported the old name. turms is published and this name
@@ -437,15 +422,8 @@ def generate_parameters(
     extra_args = get_extra_args_for_onode(definition, plugin_config)
 
     for arg in extra_args:
-        registry.register_import(arg.type)
         pos_args.append(
-            ast.arg(
-                arg=arg.key,
-                annotation=ast.Name(
-                    id=arg.type.split(".")[-1],
-                    ctx=ast.Load(),
-                ),
-            )
+            ast.arg(arg=arg.key, annotation=nodes.imported(arg.type, registry))
         )
 
     arg_variables = [
@@ -507,21 +485,11 @@ def generate_parameters(
     extra_kwargs = get_extra_kwargs_for_onode(definition, plugin_config)
 
     for kwarg in extra_kwargs:
-        registry.register_import(kwarg.type)
-
-        annotation = ast.Name(
-            id=kwarg.type.split(".")[-1],
-            ctx=ast.Load(),
-        )
-
+        annotation: ast.expr = nodes.imported(kwarg.type, registry)
         if kwarg.default is None:
             # if we set the default to None, we need to make the annotation optional
             # complies with PEP 484
-            registry.register_import("typing.Optional")
-            annotation = ast.Subscript(
-                value=ast.Name(id="Optional", ctx=ast.Load()),
-                slice=annotation,
-            )
+            annotation = nodes.optional(annotation, registry)
 
         kw_args.append(
             ast.arg(

@@ -71,15 +71,14 @@ def generate_object_field_annotation(
             graphql_type.name, parent, allow_forward=not config.force_plugin_order
         )
     elif isinstance(graphql_type, GraphQLUnionType):
-        registry.register_import("typing.Union")
-        annotation = nodes.subscript(
-            "Union",
-            *(
+        annotation = nodes.union(
+            [
                 generate_object_field_annotation(
                     member, parent, config, registry, is_optional=False
                 )
                 for member in graphql_type.types
-            ),
+            ],
+            registry,
         )
     elif isinstance(graphql_type, GraphQLList):
         item = generate_object_field_annotation(
@@ -91,11 +90,9 @@ def generate_object_field_annotation(
             and GraphQLTypes.OBJECT in freeze.types
             and freeze.convert_list_to_tuple
         ):
-            registry.register_import("typing.Tuple")
-            annotation = nodes.subscript("Tuple", item, ast.Constant(value=...))
+            annotation = nodes.tuple_of(item, registry)
         else:
-            registry.register_import("typing.List")
-            annotation = nodes.subscript("List", item)
+            annotation = nodes.list_of(item, registry)
     else:
         raise NotImplementedError(f"Unknown output type {repr(graphql_type)}")
 
@@ -188,7 +185,7 @@ def generate_types(
         )
 
     for interface, classes in implementations.items():
-        members = nodes.union(classes, registry, collapse=False)
+        members = nodes.union(nodes.refs(classes), registry)
         tree.append(nodes.assign(interface, members))
 
     unimplemented = {

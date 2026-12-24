@@ -93,10 +93,8 @@ def _list_annotation(
     item = recurse_annotation(node, parent, type.of_type, scope)
     freeze = scope.config.freeze
     if freeze.enabled and freeze.convert_list_to_tuple:
-        scope.registry.register_import("typing.Tuple")
-        return nodes.subscript("Tuple", item, ast.Constant(value=...))
-    scope.registry.register_import("typing.List")
-    return nodes.subscript("List", item)
+        return nodes.tuple_of(item, scope.registry)
+    return nodes.list_of(item, scope.registry)
 
 
 def type_condition(fragment: InlineFragmentNode) -> str:
@@ -205,7 +203,7 @@ def _union_annotation(
             f"Field '{node.name.value}' selects nothing of the union "
             f"'{type.name}'. Please spread a fragment on it."
         )
-    return nodes.union(members, scope.registry)
+    return nodes.union(nodes.refs(members), scope.registry)
 
 
 def _union_member(fragment: InlineFragmentNode, parent: str, scope: Scope) -> str:
@@ -408,7 +406,7 @@ def _interface_annotation(
     registry.register_import("typing.Annotated")
     annotation = nodes.subscript(
         "Annotated",
-        nodes.union([*members.values()], registry, collapse=False),
+        nodes.union(nodes.refs(members.values()), registry),
         nodes.call("Field", keywords=[nodes.keyword("discriminator", "typename")]),
     )
     if not config.create_catchall:
@@ -429,7 +427,7 @@ def _interface_annotation(
             ],
         )
     )
-    return nodes.subscript("Union", annotation, nodes.ref(catch_all))
+    return nodes.union([annotation, nodes.ref(catch_all)], registry)
 
 
 def catch_bases_of_spreads(
