@@ -255,7 +255,7 @@ turms complies with [graphql-config](https://www.graphql-config.com/docs/user/us
 | --- | --- | --- |
 | `out_dir` | `"api"` | Output directory |
 | `generated_name` | `"schema.py"` | Output file name |
-| `defer_build` | `true` | Build each model on its first use instead of at import: large modules import much faster. With `false`, a model that cannot be built fails the import |
+| `defer_build` | `true` | Build each model on its first use, after the models it nests, instead of at import: large modules import much faster. With `false`, a model that cannot be built fails the import |
 | `split` | `false` | Many small modules, each a class with what it alone uses, all exported from `generated_name`; for schemas too large for pyright to follow in one |
 | `lazy` | `false` | With `split`: load each module when something of it is first used; large APIs import much faster |
 | `documents` | – | Glob of documents (overrides the project-level `documents`) |

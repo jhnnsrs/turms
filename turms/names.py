@@ -11,6 +11,7 @@ MODULE_NAMES = frozenset(
         *("Annotated", "ClassVar", "Literal", "Enum", "UNSET", "UnsetType"),
         *("Optional", "Union", "List", "Dict", "Tuple", "Iterator", "AsyncIterator"),
         *("GraphQLDefault", "Deprecated"),
+        *("Mapping", "pydantic", "pydantic_core", "threading"),
     }
 )
 

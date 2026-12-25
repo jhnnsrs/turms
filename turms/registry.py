@@ -132,11 +132,32 @@ def _given(values: dict[str, builtins.object]) -> dict[str, builtins.object]:
     return {{key: value for key, value in values.items() if value is not {unset}}}
 """
 
-# The base of the models with ``defer_build``.
-_DEFERRED_MODEL_SRC = """
+# The base of the models with ``defer_build``. Pydantic shares a nested model that is
+# built, and copies one that is not into each model around it. Building them only four
+# deep gains about as much as all, and keeps clear of the recursion limit in a long cycle.
+_DEFERRED_MODEL_SRC = '''
+_build_lock = threading.RLock()
+_building: set[type] = set()
+
 class _DeferredModel(BaseModel):
+    """Is built on its first use, after the models it nests: they are shared then."""
     model_config = ConfigDict(defer_build=True)
-"""
+
+    @classmethod
+    def model_rebuild(cls, *, force: bool = False, raise_errors: bool = True, _parent_namespace_depth: int = 2, _types_namespace: {namespace} = None) -> {result}:
+        with _build_lock:
+            _building.add(cls)
+            try:
+                return super().model_rebuild(force=force, raise_errors=raise_errors, _parent_namespace_depth=_parent_namespace_depth + 1, _types_namespace=_types_namespace)
+            finally:
+                _building.discard(cls)
+
+    @classmethod
+    def __get_pydantic_core_schema__(cls, source: type[BaseModel], handler: pydantic.GetCoreSchemaHandler, /) -> pydantic_core.CoreSchema:
+        if not cls.__pydantic_complete__ and cls not in _building and len(_building) <= 4:
+            cls.model_rebuild(raise_errors=False, _types_namespace={{}})
+        return handler(source)
+'''
 
 
 def _introspection_enum(name: str, members: type[Enum]) -> ast.ClassDef:
@@ -156,11 +177,22 @@ built_in_map = {
     "UNSET": ast.parse(_UNSET_SRC).body,
     "GraphQLDefault": ast.parse(_GRAPHQL_DEFAULT_SRC).body[0],
     "Deprecated": ast.parse(_DEPRECATED_SRC).body[0],
-    "_DeferredModel": ast.parse(_DEFERRED_MODEL_SRC).body,
+    "_DeferredModel": ast.parse(
+        _DEFERRED_MODEL_SRC.format(
+            namespace="Mapping[str, object] | None", result="bool | None"
+        )
+    ).body,
     "_signature_only": ast.parse(_SIGNATURE_ONLY_SRC).body,
 }  # builtin map provides the default types for any schema if they are referenced
 
-_DEPRECATED_PRE_PEP604 = ast.parse(_DEPRECATED_PRE_PEP604_SRC).body[0]
+_PRE_PEP604 = {
+    "Deprecated": ast.parse(_DEPRECATED_PRE_PEP604_SRC).body,
+    "_DeferredModel": ast.parse(
+        _DEFERRED_MODEL_SRC.format(
+            namespace="Optional[Mapping[str, object]]", result="Optional[bool]"
+        )
+    ).body,
+}
 
 
 class ClassRegistry:
@@ -898,8 +930,8 @@ class ClassRegistry:
                 if built_in == "_given"
                 else built_in_map[built_in]
             )
-            if built_in == "Deprecated" and not self.config.use_union_operator:
-                node = _DEPRECATED_PRE_PEP604
+            if not self.config.use_union_operator:
+                node = _PRE_PEP604.get(built_in, node)
             if isinstance(node, list):
                 builtins.extend(node)
             else:

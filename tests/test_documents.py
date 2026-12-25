@@ -115,6 +115,26 @@ def test_a_deferred_model_builds_on_first_use(tmp_path: Path, split: bool) -> No
     assert out.split() == ["False", "1.0", "True", "True"]
 
 
+def test_a_model_shares_the_models_it_nests(tmp_path: Path) -> None:
+    """Pydantic copies a nested model that is not built yet, also in a cycle."""
+    modules = _generate(
+        tmp_path,
+        defer_build=True,
+        a="fragment V on Vec { x next { y } }\nquery Q { vec { ...V } }",
+    )
+    out = _run(
+        tmp_path,
+        modules,
+        "Q.model_rebuild()\n"
+        "print(V.__pydantic_complete__, 'Prebuilt' in repr(Q.__pydantic_validator__))\n"
+        "from api.schema import _DeferredModel\n"
+        "class A(_DeferredModel):\n    b: 'B | None' = None\n"
+        "class B(_DeferredModel):\n    a: A\n"
+        "print(A.model_validate({'b': {'a': {'b': None}}}).b.a.b, B(a=A()).a.b)",
+    )
+    assert out.split() == ["True", "True", "None", "None"]
+
+
 def test_a_base_of_ones_own_decides_when_it_builds() -> None:
     """Such classes are rebuilt as ever, and only who asked for defer_build is told."""
     schema = build_schema("type Query { a: A } type A { b: B } type B { a: A }")

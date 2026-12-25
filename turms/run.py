@@ -647,6 +647,15 @@ def defer_models(tree: Sequence[ast.AST], registry: ClassRegistry) -> set[str]:
     if deferred:
         registry.register_import("pydantic.BaseModel")
         registry.register_import("pydantic.ConfigDict")
+        for name in (
+            "collections.abc.Mapping",
+            "pydantic",
+            "pydantic_core",
+            "threading",
+        ):
+            registry.register_import(name)
+        if not registry.config.use_union_operator:
+            registry.register_import("typing.Optional")
         registry.register_builtin("_DeferredModel")
     elif "defer_build" in registry.config.model_fields_set:
         registry.warn(
