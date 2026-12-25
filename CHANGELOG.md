@@ -1,6 +1,18 @@
 # CHANGELOG
 
 
+## v3.4.1 (2026-12-25)
+
+### Performance Improvements
+
+- A model built on its first use shares the models it nests
+  ([`51cc97d`](https://github.com/jhnnsrs/turms/commit/51cc97d301115de051fe3c76b52b421d966a80e9))
+
+Pydantic copied each nested model that was not built yet into every model around it.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+
 ## v3.4.0 (2026-12-24)
 
 ### Bug Fixes
