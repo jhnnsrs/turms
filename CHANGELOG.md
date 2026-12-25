@@ -1,6 +1,25 @@
 # CHANGELOG
 
 
+## v3.4.2 (2026-12-25)
+
+### Bug Fixes
+
+- A field of a @oneOf input has no default in strawberry
+  ([`3108752`](https://github.com/jhnnsrs/turms/commit/3108752fd7f978ce70698b085d73c328f532bd4f))
+
+Newer versions of strawberry refuse one. What is not given is `strawberry.UNSET`.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+### Testing
+
+- Run the generated code on every python it can be for
+  ([`6572d24`](https://github.com/jhnnsrs/turms/commit/6572d2456f730989225ff3b4bd23acddca187db4))
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+
+
 ## v3.4.1 (2026-12-25)
 
 ### Performance Improvements
