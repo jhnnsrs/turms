@@ -466,12 +466,16 @@ def _input_field(
     config: GeneratorConfig,
     plugin_config: StrawberryPluginConfig,
     registry: ClassRegistry,
+    one_of: bool = False,
 ) -> ast.AnnAssign:
     """A field of an input. One that a caller may leave out needs a default in python,
-    or the constructor asks for it."""
+    or the constructor asks for it: for one of a ``@oneOf`` input, which may have no
+    default in GraphQL, it is ``UNSET``."""
     keywords = _description_keywords(field)
     default = convert_default_value_to_ast(get_default_value(field))
-    if default is None and not isinstance(field.type, GraphQLNonNull):
+    if one_of:
+        default = _strawberry("UNSET")
+    elif default is None and not isinstance(field.type, GraphQLNonNull):
         default = ast.Constant(value=None)
     if default is not None:
         keywords.append(_default_keyword(default))
@@ -497,11 +501,12 @@ def generate_inputs(
         keywords = _class_keywords(
             type_, name, "style_input_name", plugin_config, registry
         ) + generate_directive_keywords(type_, plugin_config, registry)
-        if is_oneof_input_type(type_):
+        one_of = is_oneof_input_type(type_)
+        if one_of:
             keywords.append(nodes.keyword("one_of", True))
         fields = {
             field_key: _input_field(
-                field_key, field, name, config, plugin_config, registry
+                field_key, field, name, config, plugin_config, registry, one_of
             )
             for field_key, field in type_.fields.items()
         }
