@@ -1,6 +1,21 @@
 # CHANGELOG
 
 
+## v3.4.3 (2026-12-28)
+
+### Bug Fixes
+
+- None is refused where the schema is not nullable
+  ([`5129a90`](https://github.com/jhnnsrs/turms/commit/5129a90ad885ceae4e7f5aedf63a17be7673cf5c))
+
+A non-null field with a default may be left out, and was therefore typed as nullable: a None went
+  out as a null, which the server refuses. It is now a validation error that names the field, for
+  inputs and for the arguments of an operation, and a type checker refuses it with typed_init. What
+  is left out still reads as None.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+
 ## v3.4.2 (2026-12-25)
 
 ### Bug Fixes
