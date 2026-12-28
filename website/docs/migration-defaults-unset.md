@@ -84,9 +84,9 @@ class DefaultInput(BaseModel):
 
 ```python
 class DefaultInput(BaseModel):
-    required_with_default: Annotated[Optional[int], GraphQLDefault("5")] = Field(
-        alias="requiredWithDefault", default=None
-    )
+    required_with_default: Annotated[
+        Optional[int], GraphQLDefault("5"), BeforeValidator(_not_null)
+    ] = Field(alias="requiredWithDefault", default=None)
     optional_with_default: Annotated[Optional[int], GraphQLDefault("10")] = Field(
         alias="optionalWithDefault", default=None
     )
@@ -100,6 +100,9 @@ Note that even a **NonNull-with-default** field (`Int! = 5`) becomes
 `Optional[...] = None`: because the server supplies the default, the field is no
 longer required on the client. A required field **without** a default
 (`plainRequired`) is unchanged — still required.
+
+It reads as `None` until it is given, but giving it `None` is a validation error: the
+schema does not take a `null` there. Leave the field out to get the server's default.
 
 The same transformation applies to **operation variables**
 (`$limit: Int = 10`, `$req: Int! = 5`).

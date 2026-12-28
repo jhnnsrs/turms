@@ -768,9 +768,13 @@ def annotate_field_metadata(
     registry: ClassRegistry,
     default_value_ast: ast.expr | None = None,
     deprecation_reason: str | None = None,
+    refuse_null: bool = False,
 ) -> ast.expr:
     """Wraps a field annotation in ``Annotated[T, GraphQLDefault(...), Deprecated(...)]``
     when the field carries a GraphQL schema default and/or a deprecation reason.
+
+    ``refuse_null`` is for what may be left out but is not nullable: a ``None`` that a
+    caller gives is refused, and not sent as a null the server has to refuse.
 
     ``default_value_ast`` is a prebuilt ``ast.expr`` (pass ``None`` for no default
     marker; an explicit-null default passes ``ast.Constant(value=None)``). The
@@ -784,6 +788,9 @@ def annotate_field_metadata(
         reason = ast.Constant(value=deprecation_reason)
         marker = registry.reference_deprecated()
         markers.append(ast.Call(func=marker, args=[reason], keywords=[]))
+
+    if refuse_null:
+        markers.append(registry.reference_not_null())
 
     if not markers:
         return annotation

@@ -105,6 +105,16 @@ class UnsetType:
 UNSET = UnsetType()
 """
 
+# What a non-null field with a schema default is validated with: it may be left out, but
+# null is an error the server answers with, far from the line that gave it.
+_NOT_NULL_SRC = """
+def _not_null(value: object) -> object:
+    'Refuses None for what is not nullable: only what is left out gets the default of the server.'
+    if value is None:
+        raise ValueError('is not nullable: leave it out to get the default of the server')
+    return value
+"""
+
 # The signature a type checker reads an input's constructor off (``typed_init``). A
 # decorator, not an ``if TYPE_CHECKING`` around each one: hundreds of branches in one
 # module and pyright stops analysing it, dropping types without a word.
@@ -177,6 +187,7 @@ built_in_map = {
     "UNSET": ast.parse(_UNSET_SRC).body,
     "GraphQLDefault": ast.parse(_GRAPHQL_DEFAULT_SRC).body[0],
     "Deprecated": ast.parse(_DEPRECATED_SRC).body[0],
+    "_not_null": ast.parse(_NOT_NULL_SRC).body[0],
     "_DeferredModel": ast.parse(
         _DEFERRED_MODEL_SRC.format(
             namespace="Mapping[str, object] | None", result="bool | None"
@@ -1067,6 +1078,13 @@ class ClassRegistry:
             return ast.Name(id=override.split(".")[-1], ctx=ast.Load())
         self.register_builtin("Deprecated")
         return ast.Name(id="Deprecated", ctx=ast.Load())
+
+    def reference_not_null(self) -> ast.expr:
+        """The validator that refuses an explicit ``None``. A default is not validated,
+        so what is left out still reads as ``None``."""
+        self.register_import("pydantic.BeforeValidator")
+        self.register_builtin("_not_null")
+        return nodes.call("BeforeValidator", nodes.ref("_not_null"))
 
     def register_scalar(self, scalar_type: str, python_type: str) -> None:
         self.scalar_map[scalar_type] = python_type

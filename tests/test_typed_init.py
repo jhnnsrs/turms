@@ -46,6 +46,8 @@ USE = """
 LaserInput(made_by=Path("a"), after=LaterInput(size=1))
 PathInput(parts=[LaserInput(made_by=Path("a"))], anchors=Path("b"))
 exact: tuple[LaserInput, ...] = PathInput(parts=[]).parts
+PathInput(parts=[])
+PathInput(parts=[], anchors=None)  # refused
 LaterInput(size=Path("a"))  # refused
 LaserInput(made_by=1)  # refused
 """

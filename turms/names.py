@@ -8,6 +8,7 @@ MODULE_NAMES = frozenset(
     {
         *("str", "int", "float", "bool", "list", "dict", "tuple", "object"),
         *("BaseModel", "ConfigDict", "Field", "AliasChoices", "TypeAdapter"),
+        "BeforeValidator",
         *("Annotated", "ClassVar", "Literal", "Enum", "UNSET", "UnsetType"),
         *("Optional", "Union", "List", "Dict", "Tuple", "Iterator", "AsyncIterator"),
         *("GraphQLDefault", "Deprecated"),

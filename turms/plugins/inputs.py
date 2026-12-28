@@ -254,8 +254,9 @@ def generate_typed_init(
             annotation = nodes.union(
                 [annotation, nodes.imported(coercible, registry)], registry
             )
-        if omittable and isinstance(value.type, GraphQLNonNull):
-            annotation = nodes.optional(annotation, registry)
+        # May be left out, but not None. Which value it gets then is the server's to say,
+        # and in a function without a body ``...`` stands for it.
+        has_server_default = omittable and isinstance(value.type, GraphQLNonNull)
         exact = generate_input_field_annotation(
             value.type, name, config, plugin_config, registry, omittable
         )
@@ -265,7 +266,11 @@ def generate_typed_init(
         if iskeyword(param) or any(param == taken.arg for taken in params):
             return []  # names no signature can spell: leave it to the fields
         params.append(ast.arg(arg=param, annotation=annotation))
-        defaults.append(ast.Constant(value=None) if omittable else None)
+        defaults.append(
+            ast.Constant(value=... if has_server_default else None)
+            if omittable
+            else None
+        )
 
     if not widened:
         return []
@@ -410,6 +415,7 @@ def generate_input_type(
                 else None
             ),
             deprecation_reason=value.deprecation_reason,
+            refuse_null=has_default and isinstance(value.type, GraphQLNonNull),
         )
         # The Field carries only the plain GraphQL description; the deprecation
         # reason and default are folded into the inline comment documentation

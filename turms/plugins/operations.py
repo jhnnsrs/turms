@@ -106,6 +106,7 @@ def _argument(
         default_value_ast=(
             ast.Constant(value=str(default)) if default is not None else None
         ),
+        refuse_null=omittable and required,
     )
 
     keywords: list[ast.keyword] = []

@@ -56,7 +56,7 @@ def test_defaulted_fields_are_optional_none() -> None:
     # Field carries no folded description (the schema field has none); the default
     # is documented in the inline comment instead.
     assert (
-        "required_with_default: Annotated[int | None, GraphQLDefault('5')] = Field(alias='requiredWithDefault', default=None)"
+        "required_with_default: Annotated[int | None, GraphQLDefault('5'), BeforeValidator(_not_null)] = Field(alias='requiredWithDefault', default=None)"
         in generated
     )
     assert "'Default: 5'" in generated
@@ -112,6 +112,23 @@ def test_default_values_apply_at_runtime() -> None:
         assert instance.string_with_default is None
         assert instance.list_with_default is None
         assert instance.plain_optional is None
+        """,
+    )
+
+
+def test_none_is_refused_where_the_schema_is_not_nullable() -> None:
+    """It would go out as a null, which the server refuses far from who gave it."""
+    unit_test_with(
+        _generate(),
+        """
+        DefaultInput(plainRequired='x', optionalWithDefault=None, requiredWithDefault=1)
+        assert DefaultInput(plainRequired='x').dict(exclude_unset=True) == {'plain_required': 'x'}
+        try:
+            DefaultInput(plainRequired='x', requiredWithDefault=None)
+        except ValueError as refused:
+            assert 'requiredWithDefault' in str(refused) and 'leave it out' in str(refused)
+        else:
+            raise AssertionError('None was taken')
         """,
     )
 
